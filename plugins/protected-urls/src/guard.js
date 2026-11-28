@@ -217,7 +217,16 @@ function createGuard ({
     const text = { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }
 
     function isPageLoad (req) {
-        return (req.method === 'GET' || req.method === 'HEAD') && /text\/html/i.test(req.headers.accept || '')
+        if (req.method !== 'GET' && req.method !== 'HEAD') return false
+        const h = req.headers || {}
+        return /text\/html/i.test(h.accept || '') || /^navigate$/i.test(h['sec-fetch-mode'] || '')
+    }
+
+    // Browsers send Sec-Fetch-Mode on every request; curl, scripts and webhooks
+    // don't. Only those get the Basic challenge: on a browser's background request
+    // it would open the browser's own login popup on top of our login page.
+    function unauthorizedHeaders (req) {
+        return (req.headers || {})['sec-fetch-mode'] ? text : { ...text, 'WWW-Authenticate': REALM }
     }
 
     // next is relative to the mount (req.url); the login POST adds req.baseUrl back.
@@ -284,7 +293,7 @@ function createGuard ({
                         if (result === 'no-auth' && isPageLoad(req)) {
                             return reply(res, 302, { Location: loginRedirect(req), 'Cache-Control': 'no-store' }, '')
                         }
-                        return reply(res, 401, { ...text, 'WWW-Authenticate': REALM }, 'Login required')
+                        return reply(res, 401, unauthorizedHeaders(req), 'Login required')
                     }
                 }, err => {
                     log.error('protected-urls: request check failed: ' + (err && err.stack ? err.stack : err))

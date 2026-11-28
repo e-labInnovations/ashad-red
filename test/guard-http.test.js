@@ -203,6 +203,32 @@ test('listed path, POST JSON without auth → 401 with WWW-Authenticate', async 
     assert.equal(x.status, 401)
 })
 
+// Browsers send Sec-Fetch-Mode on every request; curl and scripts don't. A Basic
+// challenge on a browser's background request opens the browser's own login popup
+// on top of our login page, so browsers get a plain 401 (the dashboard reloads
+// itself on a 401 from _setup and the reload is redirected to the login page).
+test('browser background request → 401 without the Basic challenge', async () => {
+    const { guard } = await protectedGuard()
+    const r = await run(guard.httpMiddleware, {
+        path: '/dashboard/_setup', headers: { Accept: '*/*', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty' }
+    })
+    assert.equal(r.status, 401)
+    assert.equal(r.headers['www-authenticate'], undefined)
+    const s = await run(guard.staticMiddleware, {
+        path: '/dashboard/manifest.webmanifest', headers: { Accept: '*/*', 'Sec-Fetch-Mode': 'no-cors' }
+    })
+    assert.equal(s.headers['www-authenticate'], undefined)
+})
+
+test('browser navigation without text/html Accept → 302 to login', async () => {
+    const { guard } = await protectedGuard()
+    const r = await run(guard.httpMiddleware, {
+        path: '/dashboard/home', headers: { Accept: '*/*', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' }
+    })
+    assert.equal(r.status, 302)
+    assert.equal(r.headers.location, '/_auth/login?next=%2Fdashboard%2Fhome')
+})
+
 test('static middleware applies the same rules after load', async () => {
     const { guard } = await protectedGuard({ paths: ['/images'] })
     const r = await run(guard.staticMiddleware, { path: '/images/favicon-64.png', headers: page })

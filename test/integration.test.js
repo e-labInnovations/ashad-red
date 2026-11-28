@@ -238,9 +238,16 @@ test('protected URLs end to end', async t => {
         assert.equal(page.status, 302)
         assert.match(page.headers.get('location'), /^\/_auth\/login\?next=%2Fsecret$/)
 
+        // fetch sends Sec-Fetch-Mode like a browser, so it gets a plain 401;
+        // a curl-style client (no Sec-Fetch-* headers) also gets the Basic challenge.
         const api = await get('/secret')
         assert.equal(api.status, 401)
-        assert.match(api.headers.get('www-authenticate'), /^Basic/)
+        assert.equal(api.headers.get('www-authenticate'), null)
+        const raw = await new Promise((resolve, reject) => {
+            http.get(base + '/secret', res => { res.resume(); resolve(res) }).on('error', reject)
+        })
+        assert.equal(raw.statusCode, 401)
+        assert.match(raw.headers['www-authenticate'], /^Basic/)
 
         assert.equal((await get('/open')).status, 200)
         assert.equal((await get('/hello.txt')).status, 200)
