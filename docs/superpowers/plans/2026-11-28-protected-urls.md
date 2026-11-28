@@ -290,3 +290,36 @@ assert.equal(isAlwaysPublic('/redirect', '/red'), false)
 - [ ] **Step 1: Manual dashboard check:** install the dashboard from the palette, deploy a page with a gauge fed by an inject every second. Protect `/dashboard/page1` only → the panel shows the shared-connection note; open `/dashboard/page2` in a private window → page shell loads, no live data, browser devtools shows the socket.io handshake refused; log in → live data. Remove the viewer while a viewer is watching → their page drops to the login on reconnect.
 - [ ] **Step 2: README section "Protecting your dashboard and URLs"** for beginners: where the tab is (menu → Settings → Protected URLs), what `/dashboard` vs `/dashboard/page1` means (with the shared-connection note), who can log in, how to log out (`/_auth/logout`), how scripts call a protected URL (`curl -u user:pass`), and that `websocket in` paths work too.
 - [ ] **Step 3: Commit** `Document protected URLs for students`.
+
+### Task 11: Show the logged-in account on dashboards
+
+Added 2026-11-28 at the user's request (FlowFuse's `@flowfuse/node-red-dashboard-2-user-addon` only works inside FlowFuse). Runs after Task 10; depends on Tasks 5, 7 and 8.
+
+**Files:**
+- Create: `plugins/protected-urls/src/dashboard-hooks.js`
+- Modify: `plugins/protected-urls/protected-urls.js` (register a second plugin), `plugins/protected-urls/protected-urls.html` (editor-side registration), `plugins/protected-urls/src/guard.js` (add `identify`), `README.md`
+- Test: `test/dashboard-hooks.test.js`
+
+**Interfaces:**
+- Consumes: `Guard` (Tasks 5–7), `session.verify`, `COOKIE_NAME`.
+- Produces:
+  - `guard.identify(headers) -> { account: 'editor'|'viewer', username: string } | null`: **synchronous**, from a valid `nr_auth` cookie only (same validity rules as the request check: allowed account, account exists, fingerprint matches). Basic headers are not used here, because the dashboard hooks are synchronous and viewer checks need bcrypt.
+  - `createDashboardHooks({ guard, httpNodeRoot }) -> { onSetup(config, req, res), onAddConnectionCredentials(conn, msg) }`
+  - `user` object shape, matching the FlowFuse add-on's field names so its examples work: `{ userId: account, username, name: username, account }`.
+
+Facts from `@flowfuse/node-red-dashboard` 1.37.0 (`nodes/config/ui_base.js`, `nodes/utils/index.js`, `ui_base.html`):
+- Runtime plugins are found with `RED.plugins.getByType('node-red-dashboard-2')` and their `hooks` object is called synchronously.
+- `onSetup(config, req, res)` result is **shallow-merged** into the `/_setup` response, so returning `socketio` replaces the dashboard's `socketio.path`. The hook must return `{ socketio: { path, auth: { user } } }` with `path` recomputed exactly as the dashboard does: `path.posix.join(httpNodeRoot, config.path, 'socket.io')`, with a leading `/` added if missing. With no logged-in user, return `{}`.
+- `onAddConnectionCredentials(conn, msg)` must return the msg. It runs only when the `ui-base` has `includeClientData` (default true). It sets `msg._client.user` from `conn.handshake.headers`.
+- The editor lists a plugin under the dashboard's "Client Data" sidebar when the editor-side plugin of type `node-red-dashboard-2` has `auth: true`; it shows `plugin.description`.
+
+- [ ] **Step 1: Failing tests:**
+  - `identify` with a valid viewer cookie → `{ account: 'viewer', username: 'class' }`; with no cookie, a tampered cookie, a removed viewer, or a changed viewer password → `null`.
+  - `onSetup({ path: '/dashboard' }, req)` with a valid cookie, `httpNodeRoot: '/'` → `{ socketio: { path: '/dashboard/socket.io', auth: { user: { userId: 'viewer', username: 'class', name: 'class', account: 'viewer' } } } }`; with `httpNodeRoot: '/api'` → path `/api/dashboard/socket.io`; no cookie → `{}`.
+  - `onAddConnectionCredentials(conn, { payload: 1 })` with a cookie in `conn.handshake.headers` → returns the same msg with `_client.user` set, keeping existing `_client` fields; without a cookie → msg unchanged apart from no `user`; never throws when `conn.handshake` is missing.
+- [ ] **Step 2:** `npm test` → FAIL.
+- [ ] **Step 3: Implement.** In `protected-urls.js` add `RED.plugins.registerPlugin('protected-urls-dashboard', { type: 'node-red-dashboard-2', hooks: createDashboardHooks({ guard: getGuard(), httpNodeRoot: RED.settings.httpNodeRoot || '/' }) })`. In `protected-urls.html` add the editor-side `RED.plugins.registerPlugin('protected-urls-dashboard', { type: 'node-red-dashboard-2', auth: true, description: 'Protected URLs login (msg._client.user)' })`.
+- [ ] **Step 4:** `npm test` → PASS.
+- [ ] **Step 5: Manual check** with the dashboard installed: protect `/dashboard`, log in as the viewer, add a `ui-template` using the README snippet → the app bar shows "Logged in as class" and a working **Log out** link to `/_auth/logout`; a `ui-button` → `debug` (complete msg) shows `msg._client.user.account === 'viewer'`. The dashboard's Client Data sidebar lists the plugin.
+- [ ] **Step 6: README:** add to the student section a ready-to-paste `ui-template` (Teleport to `#app-bar-actions`, shows `setup.socketio.auth.user.username` and a Log out link) and one line on `msg._client.user` in flows, plus the limit: it shows "editor" or the shared viewer name, not individual students.
+- [ ] **Step 7: Commit** `Show the logged-in account on dashboards`.
