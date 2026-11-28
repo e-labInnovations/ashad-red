@@ -6,6 +6,7 @@ const paths = require('./paths')
 const session = require('./session')
 const { createAccounts } = require('./accounts')
 const { createLoginRoutes, safeNext } = require('./login')
+const { createSockets } = require('./sockets')
 const pages = require('./pages')
 const loginGuard = require('../../../loginguard')
 
@@ -21,6 +22,7 @@ function createGuard ({
     store,
     limiter,
     adminRoot,
+    httpNodeRoot = '/',
     editorAccount,
     now = Date.now,
     failDelayMs = loginGuard.FAIL_DELAY_MS,
@@ -122,7 +124,14 @@ function createGuard ({
         if (paths.isAlwaysPublic(path, adminRoot)) return { result: 'public' }
         if (!config || !config.secret) return { result: 'unready' }
         if (!config.enabled || !paths.matches(config.paths, path)) return { result: 'public' }
-        if (accounts.cookieValid(headers)) return { result: 'ok' }
+        return checkAuth(headers, ip)
+    }
+
+    // The credential part of a check: a valid cookie, or a Basic header under the rate
+    // limit. Results: ok (+account) | blocked (+retryAfter) | bad-credentials | no-auth
+    async function checkAuth (headers, ip) {
+        const account = accounts.cookieAccount(headers)
+        if (account) return { result: 'ok', account }
 
         const auth = headers.authorization
         if (typeof auth !== 'string' || !auth) return { result: 'no-auth' }
@@ -132,7 +141,7 @@ function createGuard ({
     async function checkBasic (auth, ip) {
         const a = await accounts.attempt(ip, parseBasic(auth))
         if (a.blocked) return { result: 'blocked', retryAfter: a.retryAfter }
-        if (a.account) return { result: 'ok' }
+        if (a.account) return { result: 'ok', account: a.account }
         if (failDelayMs > 0) await sleep(failDelayMs)
         return { result: 'bad-credentials' }
     }
@@ -144,6 +153,20 @@ function createGuard ({
         return evaluate(path, headers || {}, ip)
             .then(({ result }) => (result === 'public' || result === 'ok' ? result : 'denied'))
     }
+
+    // ------------------------------------------------------------ sockets
+
+    const sockets = createSockets({
+        getConfig: () => config,
+        getDashboardBases: () => dashboardBases,
+        adminRoot,
+        httpNodeRoot,
+        evaluate,
+        checkAuth,
+        fingerprintFor: accounts.fingerprintFor,
+        log
+    })
+    listeners.push(sockets.recheck)
 
     // ------------------------------------------------------------ HTTP replies
 
@@ -334,6 +357,8 @@ function createGuard ({
         checkRequest,
         httpMiddleware: middleware({ staticFiles: false }),
         staticMiddleware: middleware({ staticFiles: true }),
+        ioMiddleware: sockets.ioMiddleware,
+        verifyClient: sockets.verifyClient,
         onChange (fn) { listeners.push(fn) }
     }
 }

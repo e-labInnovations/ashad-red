@@ -29,9 +29,10 @@ function createAccounts ({ editorAccount, getConfig, limiter, now }) {
         return null
     }
 
-    function cookieValid (headers) {
+    // The account ('editor' / 'viewer') of the first valid nr_auth cookie, else null.
+    function cookieAccount (headers) {
         const header = headers.cookie
-        if (typeof header !== 'string') return false
+        if (typeof header !== 'string') return null
         const secret = getConfig().secret
         for (const part of header.split(';')) {
             const eq = part.indexOf('=')
@@ -39,9 +40,13 @@ function createAccounts ({ editorAccount, getConfig, limiter, now }) {
             const payload = session.verify(part.slice(eq + 1).trim(), secret, now())
             if (!payload) continue
             const fp = fingerprintFor(payload.account)
-            if (fp && loginGuard.safeEqual(fp, payload.fp)) return true
+            if (fp && loginGuard.safeEqual(fp, payload.fp)) return payload.account
         }
-        return false
+        return null
+    }
+
+    function cookieValid (headers) {
+        return cookieAccount(headers) !== null
     }
 
     // A signed session token for the account, valid for session.MAX_AGE_MS.
@@ -91,7 +96,7 @@ function createAccounts ({ editorAccount, getConfig, limiter, now }) {
         }
     }
 
-    return { currentEditor, cookieValid, issueToken, attempt }
+    return { currentEditor, cookieAccount, cookieValid, fingerprintFor, issueToken, attempt }
 }
 
 module.exports = { createAccounts }

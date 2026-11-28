@@ -1,0 +1,171 @@
+// Live connections for protected URLs: the dashboard's socket.io middleware
+// (settings.dashboard.ioMiddleware) and the `websocket in` upgrade check
+// (settings.webSocketNodeVerifyClient). Built by the guard, which passes in its state
+// and its checks.
+const paths = require('./paths')
+const loginGuard = require('../../../loginguard')
+
+// getConfig() -> current config or null; getDashboardBases() -> known dashboard bases;
+// evaluate(path, headers, ip) and checkAuth(headers, ip) are the guard's checks;
+// fingerprintFor(account) comes from accounts.js.
+function createSockets ({ getConfig, getDashboardBases, adminRoot, httpNodeRoot = '/', evaluate, checkAuth, fingerprintFor, log }) {
+    const root = paths.normalizePattern(httpNodeRoot || '/')
+    const tracked = new Map() // socket.id -> { socket, account, fp, base }
+
+    const errText = err => (err && err.stack ? err.stack : String(err))
+
+    function rawPath (url) {
+        const s = String(url)
+        const q = s.search(/[?#]/)
+        return q === -1 ? s : s.slice(0, q)
+    }
+
+    // Removes httpNodeRoot from a server-relative path, matching Express's
+    // case-insensitive mount. Paths outside the root are returned unchanged.
+    function stripRoot (raw) {
+        if (root === '/' || root === '') return raw
+        const lower = raw.toLowerCase()
+        const r = root.toLowerCase()
+        if (lower === r) return '/'
+        if (lower.startsWith(r + '/')) return raw.slice(root.length)
+        return raw
+    }
+
+    // The dashboard base for a socket.io handshake URL, relative to httpNodeRoot,
+    // or null when the path is an odd spelling.
+    function socketBase (url) {
+        const raw = stripRoot(rawPath(url).replace(/\/socket\.io\/?$/i, '')) || '/'
+        const base = paths.cleanRequestPath(raw)
+        if (base === null) return null
+        const lower = base.toLowerCase()
+        return getDashboardBases().find(b => b.toLowerCase() === lower) || base
+    }
+
+    // A dashboard has one socket for all its pages, so any overlapping pattern counts.
+    function needsAuth (config, base) {
+        if (!config.enabled) return false
+        if (base === null) return true
+        if (paths.isAlwaysPublic(base, adminRoot)) return false
+        return config.paths.some(p => paths.overlaps(p, base))
+    }
+
+    function socketIp (socket) {
+        let ip = ''
+        try {
+            ip = loginGuard.clientIp(socket.request)
+        } catch {}
+        return ip || (socket.handshake && socket.handshake.address) || 'unknown'
+    }
+
+    async function checkSocket (socket) {
+        const config = getConfig()
+        if (!config || !config.secret) return { error: 'Unavailable' }
+        const base = socketBase(socket.handshake.url)
+        if (!needsAuth(config, base)) return { base, account: null, fp: null }
+        const r = await checkAuth(socket.handshake.headers || {}, socketIp(socket))
+        if (r.result !== 'ok') return { error: 'Unauthorized' }
+        // A save while the check ran could have changed the rules; let the client retry.
+        if (getConfig() !== config) return { error: 'Unauthorized' }
+        return { base, account: r.account, fp: fingerprintFor(r.account) }
+    }
+
+    function ioMiddleware (socket, next) {
+        let done = false
+        const finish = err => {
+            if (done) return
+            done = true
+            if (err) next(err)
+            else next()
+        }
+        try {
+            // The dashboard's own checks, kept as they are.
+            if (socket.client.conn.request.url.indexOf('transport=websocket') !== -1) {
+                socket.client.conn.close()
+                return
+            }
+            if (socket.handshake.xdomain !== false) {
+                socket.disconnect(true)
+                return
+            }
+        } catch (err) {
+            log.error('protected-urls: dashboard socket check failed: ' + errText(err))
+            return finish(new Error('Unauthorized'))
+        }
+        Promise.resolve()
+            .then(() => checkSocket(socket))
+            .then(r => {
+                if (r.error) return finish(new Error(r.error))
+                const id = socket.id
+                tracked.set(id, { socket, account: r.account, fp: r.fp, base: r.base })
+                socket.on('disconnect', () => {
+                    if (tracked.get(id) && tracked.get(id).socket === socket) tracked.delete(id)
+                })
+                finish()
+            })
+            .catch(err => {
+                log.error('protected-urls: dashboard socket check failed: ' + errText(err))
+                finish(new Error('Unauthorized'))
+            })
+    }
+
+    // After a save: drop sockets the new rules no longer allow.
+    function recheck () {
+        const config = getConfig()
+        if (!config) return
+        for (const [id, e] of tracked) {
+            if (!needsAuth(config, e.base)) continue
+            if (e.account && e.fp && fingerprintFor(e.account) === e.fp) continue
+            tracked.delete(id)
+            try {
+                e.socket.disconnect(true)
+            } catch (err) {
+                log.error('protected-urls: could not disconnect a dashboard socket: ' + errText(err))
+            }
+        }
+    }
+
+    // ws calls this as verifyClient(info, cb) only because it takes exactly two parameters.
+    function verifyClient (info, cb) {
+        let done = false
+        const finish = (...args) => {
+            if (done) return
+            done = true
+            try {
+                cb(...args)
+            } catch (err) {
+                log.error('protected-urls: websocket verify callback failed: ' + errText(err))
+            }
+        }
+        Promise.resolve()
+            .then(() => {
+                const req = info.req
+                const config = getConfig()
+                if (!config || !config.secret) return { result: 'unready' }
+                const ip = loginGuard.clientIp(req) || 'unknown'
+                return evaluate(stripRoot(rawPath(req.url)), req.headers || {}, ip)
+            })
+            .then(({ result, retryAfter }) => {
+                switch (result) {
+                case 'public':
+                case 'ok':
+                    return finish(true)
+                case 'unready':
+                    return finish(false, 503, 'Service Unavailable', { 'Retry-After': '5' })
+                case 'bad-path':
+                    return finish(false, 400, 'Bad Request')
+                case 'blocked':
+                    return finish(false, 429, 'Too Many Requests', { 'Retry-After': String(retryAfter) })
+                default:
+                    return finish(false, 401, 'Unauthorized')
+                }
+            })
+            .catch(err => {
+                log.error('protected-urls: websocket check failed: ' + errText(err))
+                finish(false, 500)
+            })
+    }
+
+    return { ioMiddleware, verifyClient, recheck }
+}
+
+module.exports = { createSockets }
