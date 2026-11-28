@@ -112,14 +112,7 @@ function createSockets ({ getConfig, getDashboardBases, adminRoot, httpNodeRoot 
             .then(() => checkSocket(socket))
             .then(r => {
                 if (r.error) return finish(new Error(r.error))
-                const id = socket.id
-                tracked.set(id, { socket, account: r.account, fp: r.fp, where: r.where })
-                const untrack = () => {
-                    if (tracked.get(id) && tracked.get(id).socket === socket) tracked.delete(id)
-                }
-                socket.on('disconnect', untrack)
-                const conn = socket.client && socket.client.conn
-                if (conn && typeof conn.once === 'function') conn.once('close', untrack)
+                track(socket, r)
                 finish()
             })
             .catch(err => {
@@ -128,18 +121,35 @@ function createSockets ({ getConfig, getDashboardBases, adminRoot, httpNodeRoot 
             })
     }
 
+    // One engine.io connection can carry many CONNECT / DISCONNECT cycles, so the
+    // 'close' listener added here is removed again whenever the socket is forgotten.
+    function track (socket, { account, fp, where }) {
+        const id = socket.id
+        const conn = socket.client && socket.client.conn
+        const canListen = conn && typeof conn.once === 'function' && typeof conn.removeListener === 'function'
+        const entry = { socket, account, fp, where, untrack: null }
+        entry.untrack = () => {
+            if (tracked.get(id) === entry) tracked.delete(id)
+            if (canListen) conn.removeListener('close', entry.untrack)
+            if (typeof socket.off === 'function') socket.off('disconnect', entry.untrack)
+        }
+        tracked.set(id, entry)
+        socket.on('disconnect', entry.untrack)
+        if (canListen) conn.once('close', entry.untrack)
+    }
+
     // After a save: drop sockets the new rules no longer allow.
     function recheck () {
         const config = getConfig()
         if (!config) return
-        for (const [id, e] of tracked) {
+        for (const e of tracked.values()) {
             if (isGone(e.socket)) {
-                tracked.delete(id)
+                e.untrack()
                 continue
             }
             if (!needsAuth(config, e.where)) continue
             if (e.account && e.fp && fingerprintFor(e.account) === e.fp) continue
-            tracked.delete(id)
+            e.untrack()
             try {
                 e.socket.disconnect(true)
             } catch (err) {

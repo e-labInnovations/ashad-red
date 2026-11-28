@@ -337,6 +337,28 @@ test('recheck prunes tracked sockets that are no longer connected', async () => 
     assert.equal(kicked, false, 'should have been pruned')
 })
 
+test('repeated connect / disconnect over one engine.io connection does not pile up close listeners', async () => {
+    const { guard, store } = await protectedGuard({ paths: ['/api'] })
+    guard.setDashboardBases(['/dashboard'])
+    const conn = fakeSocket().client.conn
+    for (let i = 0; i < 15; i++) {
+        const s = fakeSocket({ headers: { cookie: viewerCookie(store) } })
+        s.client.conn = conn
+        assert.deepEqual((await connect(guard, s)).next, [])
+        assert.ok(conn.listenerCount('close') <= 1, 'after connect ' + i)
+        s.disconnect(true)
+        assert.equal(conn.listenerCount('close'), 0, 'after disconnect ' + i)
+    }
+    // Sockets forgotten by a recheck also drop their listener.
+    const s = fakeSocket()
+    s.client.conn = conn
+    assert.deepEqual((await connect(guard, s)).next, [])
+    assert.equal(conn.listenerCount('close'), 1)
+    await guard.update({ enabled: true, paths: ['/dashboard'], viewer: { username: 'class' } })
+    assert.equal(s.disconnected, true)
+    assert.equal(conn.listenerCount('close'), 0)
+})
+
 // ---------------------------------------------------------------- websocket in
 
 test('verifyClient declares two parameters (ws async form)', async () => {
