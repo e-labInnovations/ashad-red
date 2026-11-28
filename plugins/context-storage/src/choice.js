@@ -7,6 +7,12 @@ const crypto = require('node:crypto')
 const VALID = ['memory', 'db']
 const isValid = value => VALID.includes(value)
 
+// CONTEXT_STORAGE as a store name ('memory' or 'db', any case, spaces trimmed), else null.
+function fromEnv (value) {
+    const name = typeof value === 'string' ? value.trim().toLowerCase() : value
+    return isValid(name) ? name : null
+}
+
 function createChoice ({ db, appName, filePath }) {
     async function load () {
         if (db) {
@@ -55,4 +61,4 @@ function createChoice ({ db, appName, filePath }) {
     return { load, save }
 }
 
-module.exports = { createChoice, isValid, VALID }
+module.exports = { createChoice, isValid, fromEnv, VALID }

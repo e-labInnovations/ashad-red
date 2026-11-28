@@ -6,7 +6,7 @@
 // store list, which already holds the real `memory` and `db` stores (and also this
 // store a second time as the `_` alias).
 const registry = require('./registry')
-const { isValid } = require('./choice')
+const { isValid, fromEnv } = require('./choice')
 
 const FROM = {
     editor: 'editor settings',
@@ -17,10 +17,6 @@ const FROM = {
 const DEFAULT_CHOICE_TIMEOUT_MS = 10000
 
 const errText = err => (err && err.message) || String(err)
-
-function normalise (value) {
-    return typeof value === 'string' ? value.trim().toLowerCase() : value
-}
 
 function createSwitchStore ({
     choice,
@@ -54,13 +50,13 @@ function createSwitchStore ({
             choiceError = errText(err)
             log.error(`Could not read the saved default context store, using CONTEXT_STORAGE or memory: ${choiceError}`)
         }
-        const fromEnv = normalise(env())
+        const envValue = fromEnv(env())
         let source
         if (isValid(saved)) {
             active = saved
             source = 'editor'
-        } else if (isValid(fromEnv)) {
-            active = fromEnv
+        } else if (envValue) {
+            active = envValue
             source = 'env'
         } else {
             active = 'memory'
