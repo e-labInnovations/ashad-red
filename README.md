@@ -132,6 +132,32 @@ curl -u user:pass https://<your-app>.onrender.com/api/thing
 
 Paths used by `websocket in` nodes can be protected the same way.
 
+**Show who is logged in on a dashboard:** add a `ui-template` node to any page and paste this in. It puts "Logged in as ..." and a **Log out** link in the top bar, and shows nothing when no one is logged in.
+
+```html
+<template>
+    <Teleport v-if="loaded && setup?.socketio?.auth?.user" to="#app-bar-actions">
+        <span>Logged in as {{ setup.socketio.auth.user.username }}</span>
+        &nbsp;<a href="/_auth/logout">Log out</a>
+    </Teleport>
+</template>
+
+<script>
+export default {
+    data () {
+        return { loaded: false }
+    },
+    mounted () {
+        this.loaded = true
+    }
+}
+</script>
+```
+
+In your flows, messages from dashboard widgets (a button click, for example) carry the login in `msg._client.user`. `msg._client.user.username` is the name, and `msg._client.user.account` is `editor` or `viewer`. This needs **Include client data** turned on in the dashboard's settings (it's on by default).
+
+It shows the account used to log in: your editor username or the shared viewer name. Everyone who uses the viewer login shows up with the same name, so it can't tell students apart.
+
 > [!WARNING]
 > If `NODE_RED_USERNAME` and `NODE_RED_PASSWORD` aren't set, your editor is public and anyone can change these settings. Set both in Render's **Environment** tab first.
 

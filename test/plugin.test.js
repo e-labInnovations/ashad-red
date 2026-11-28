@@ -207,12 +207,14 @@ test('PUT maps a thrown update to 503 while loading, else 500', async () => {
 function fakeRED (runningNodes = []) {
     const routes = []
     const registered = []
+    const defs = {}
     return {
         routes,
         registered,
         events: new EventEmitter(),
         log: { info () {}, warn () {}, error () {} },
-        plugins: { registerPlugin: (id, def) => registered.push(id) },
+        defs,
+        plugins: { registerPlugin (id, def) { registered.push(id); defs[id] = def } },
         auth: { needsPermission: perm => Object.assign(() => {}, { perm }) },
         httpAdmin: {
             get: (p, ...h) => routes.push(['GET', p, ...h]),
@@ -233,7 +235,11 @@ test('the plugin registers its routes and feeds dashboard bases from flows', asy
     const RED = fakeRED([{ id: 'x', type: 'ui-base', path: '/running' }])
     require('../plugins/protected-urls/protected-urls.js')(RED)
 
-    assert.deepEqual(RED.registered, ['protected-urls'])
+    assert.deepEqual(RED.registered, ['protected-urls', 'protected-urls-dashboard'])
+    const dash = RED.defs['protected-urls-dashboard']
+    assert.equal(dash.type, 'node-red-dashboard-2')
+    assert.equal(typeof dash.hooks.onSetup, 'function')
+    assert.equal(typeof dash.hooks.onAddConnectionCredentials, 'function')
     assert.deepEqual(RED.routes.map(r => [r[0], r[1], r[2].perm]), [
         ['GET', '/protected-urls/config', 'settings.write'],
         ['PUT', '/protected-urls/config', 'settings.write']
@@ -246,6 +252,18 @@ test('the plugin registers its routes and feeds dashboard bases from flows', asy
 
     RED.events.emit('flows:started', { config: { flows: [] } })
     assert.deepEqual(guard.getPublicConfig().dashboardBases, [])
+})
+
+test('the plugin logs once and registers nothing when the guard is not set up', () => {
+    index._resetForTests()
+    const RED = fakeRED([])
+    const errors = []
+    RED.log.error = m => errors.push(m)
+    assert.doesNotThrow(() => require('../plugins/protected-urls/protected-urls.js')(RED))
+    assert.equal(errors.length, 1)
+    assert.match(errors[0], /not set up/)
+    assert.deepEqual(RED.registered, [])
+    assert.deepEqual(RED.routes, [])
 })
 
 test('the plugin skips the startup read when no flows are running', async t => {

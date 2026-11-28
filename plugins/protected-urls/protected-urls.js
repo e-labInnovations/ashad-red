@@ -1,15 +1,27 @@
 // Node-RED editor plugin for protected URLs: the admin API the settings tab uses, and
-// the dashboard base paths fed to the guard whenever flows start.
+// the dashboard base paths fed to the guard whenever flows start, and the dashboard
+// hooks that put the logged-in account in msg._client.user.
 const { getGuard, collectDashboardBases, createAdminHandlers } = require('./src')
+const { createDashboardHooks } = require('./src/dashboard-hooks')
 
 module.exports = function (RED) {
-    const guard = getGuard()
+    let guard
+    try {
+        guard = getGuard()
+    } catch (err) {
+        RED.log.error(err.message)
+        return
+    }
     const log = {
         error: msg => RED.log.error(msg),
         warn: msg => RED.log.warn(msg)
     }
 
     RED.plugins.registerPlugin('protected-urls', { type: 'protected-urls' })
+    RED.plugins.registerPlugin('protected-urls-dashboard', {
+        type: 'node-red-dashboard-2',
+        hooks: createDashboardHooks({ guard, httpNodeRoot: guard.httpNodeRoot, log })
+    })
 
     const handlers = createAdminHandlers(guard, log)
     const canWrite = RED.auth.needsPermission('settings.write')

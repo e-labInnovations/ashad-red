@@ -450,3 +450,12 @@
     });
 })();
 </script>
+
+<script type="text/javascript">
+    // Lists this plugin in the dashboard's "Client Data" sidebar (Dashboard 2.0 only).
+    RED.plugins.registerPlugin('protected-urls-dashboard', {
+        type: 'node-red-dashboard-2',
+        auth: true,
+        description: 'Protected URLs login (msg._client.user)'
+    });
+</script>

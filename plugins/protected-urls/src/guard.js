@@ -154,6 +154,22 @@ function createGuard ({
             .then(({ result }) => (result === 'public' || result === 'ok' ? result : 'denied'))
     }
 
+    // Who a request's login cookie belongs to: { account, username } or null. Synchronous
+    // (for the dashboard hooks), so it reads only the nr_auth cookie, never Basic headers.
+    // Works whether or not protection is on; null until the config has loaded.
+    function identify (headers) {
+        if (!config || !config.secret) return null
+        const account = accounts.cookieAccount(headers && typeof headers === 'object' ? headers : {})
+        if (account === 'editor') {
+            const e = currentEditor()
+            return e ? { account, username: e.username } : null
+        }
+        if (account === 'viewer') {
+            return config.viewer ? { account, username: config.viewer.username } : null
+        }
+        return null
+    }
+
     // ------------------------------------------------------------ sockets
 
     const sockets = createSockets({
@@ -351,10 +367,12 @@ function createGuard ({
     return {
         load,
         get ready () { return !!(config && config.secret) },
+        httpNodeRoot,
         getPublicConfig,
         update,
         setDashboardBases,
         checkRequest,
+        identify,
         httpMiddleware: middleware({ staticFiles: false }),
         staticMiddleware: middleware({ staticFiles: true }),
         ioMiddleware: sockets.ioMiddleware,
