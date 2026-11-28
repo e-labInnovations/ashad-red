@@ -259,3 +259,41 @@ test('flushMs: CONTEXT_FLUSH_SECONDS parsing', () => {
     assert.equal(log.lines.warn.length, 3)
     assert.match(log.lines.warn[0], /CONTEXT_FLUSH_SECONDS/)
 })
+
+test('switch: a choice that never loads times out and falls back to env / built-in', async () => {
+    const hanging = { load: () => new Promise(() => {}), save: async () => {} }
+    const log = fakeLog()
+    const store = createSwitchStore({ choice: hanging, env: () => 'db', log, choiceTimeoutMs: 30 })
+    const started = Date.now()
+    await store.open()
+    assert.ok(Date.now() - started < 1000)
+    const info = registry.getDefaultInfo()
+    assert.equal(info.active, 'db')
+    assert.equal(info.source, 'env')
+    assert.match(info.choiceError, /10|0\.03|timed out|time/i)
+    assert.equal(log.lines.error.length, 1)
+    assert.match(log.lines.error[0], /saved default context store/)
+})
+
+test('switch: the choice timeout defaults to 10 s', async () => {
+    const timers = []
+    const fakeSetTimeout = (fn, ms) => { timers.push(ms); return { unref () {} } }
+    const store = createSwitchStore({
+        choice: choiceOf('memory'),
+        env: () => undefined,
+        log: fakeLog(),
+        setTimeout: fakeSetTimeout,
+        clearTimeout: () => {}
+    })
+    await store.open()
+    assert.deepEqual(timers, [10000])
+    assert.equal(registry.getDefaultInfo().choiceError, null)
+})
+
+test('contextStorage: each module names itself for Node-RED\'s startup log', () => {
+    const result = contextIndex.contextStorage({ appName: 'app' }, { db: null, userDir: os.tmpdir() })
+    for (const name of ['default', 'memory', 'db']) {
+        assert.ok(Object.prototype.hasOwnProperty.call(result[name].module, 'toString'))
+        assert.equal(result[name].module.toString(), 'context-storage:' + name)
+    }
+})

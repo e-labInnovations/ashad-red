@@ -40,21 +40,23 @@ function contextStorage (settings, { db = null, userDir, log = redLog } = {}) {
     const myChoice = choice
 
     return {
-        default: {
-            module: () => createSwitchStore({ choice: myChoice, env: () => process.env.CONTEXT_STORAGE, log })
-        },
-        memory: {
-            module: () => createMemoryStore({})
-        },
+        default: { module: named('default', () => createSwitchStore({ choice: myChoice, env: () => process.env.CONTEXT_STORAGE, log })) },
+        memory: { module: named('memory', () => createMemoryStore({})) },
         db: {
-            module: () => createDbStore({
+            module: named('db', () => createDbStore({
                 db,
                 appName,
                 flushMs: flushMsFrom(process.env.CONTEXT_FLUSH_SECONDS, log),
                 log
-            })
+            }))
         }
     }
+}
+
+// Node-RED logs a store's module as `module=<own toString()>` (else "custom").
+function named (name, factory) {
+    factory.toString = () => 'context-storage:' + name
+    return factory
 }
 
 function getChoice () {
