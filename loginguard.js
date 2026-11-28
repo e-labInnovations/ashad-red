@@ -1,4 +1,5 @@
 // Slows down password guessing on the editor login (POST <httpAdminRoot>/auth/token).
+// The same limiter is also used by the protected-URL login (/_auth/login).
 //
 // - Every failed login waits LOGIN_FAIL_DELAY ms before the reply.
 // - An IP with LOGIN_MAX_FAILS failures in LOGIN_LOCK_MINUTES is blocked for LOGIN_LOCK_MINUTES.
@@ -16,10 +17,55 @@ const MAX_TOTAL_FAILS = num('LOGIN_MAX_TOTAL_FAILS', 50)
 const LOCK_MS = num('LOGIN_LOCK_MINUTES', 15) * 60 * 1000
 const FAIL_DELAY_MS = num('LOGIN_FAIL_DELAY', 1000)
 
-const fails = new Map() // ip -> timestamps of recent failures
-let allFails = []        // timestamps of recent failures from any IP
+// Failure counter shared by the editor login and the protected-URL login.
+// - fail(ip, { global }) records a failure for that IP; global:true also counts it
+//   toward the all-IPs total. Use global:false for logins where the username is
+//   not a secret target (so spraying can't lock the editor out).
+// - succeed(ip) forgets that IP's failures. The global lock is only judged in check().
+const createLimiter = ({ maxFails, maxTotalFails, lockMs }) => {
+  const fails = new Map() // ip -> timestamps of recent failures
+  let allFails = []        // timestamps of recent global failures from any IP
 
-const recent = (times, now) => times.filter(t => now - t < LOCK_MS)
+  const recent = (times, now) => times.filter(t => now - t < lockMs)
+  const retryAfter = (times, now) => Math.max(1, Math.ceil((times[0] + lockMs - now) / 1000))
+
+  return {
+    check (ip, now = Date.now()) {
+      const ipFails = recent(fails.get(ip) || [], now)
+      allFails = recent(allFails, now)
+      const blocked = ipFails.length >= maxFails ? ipFails
+        : allFails.length >= maxTotalFails ? allFails : null
+      return blocked
+        ? { blocked: true, retryAfter: retryAfter(blocked, now) }
+        : { blocked: false, retryAfter: 0 }
+    },
+
+    fail (ip, { global = true } = {}, now = Date.now()) {
+      const ipFails = recent(fails.get(ip) || [], now)
+      ipFails.push(now)
+      fails.set(ip, ipFails)
+      if (ipFails.length === maxFails) console.warn('Login guard: blocking ' + ip + ' after ' + maxFails + ' failed logins')
+      if (global) {
+        allFails = recent(allFails, now)
+        allFails.push(now)
+        if (allFails.length === maxTotalFails) console.warn('Login guard: blocking all logins after ' + maxTotalFails + ' failed logins')
+      }
+      // Drop IPs whose failures have all expired, so the map doesn't grow forever
+      if (fails.size > 1000) {
+        for (const [k, v] of fails) if (!recent(v, now).length) fails.delete(k)
+      }
+    },
+
+    succeed (ip) {
+      fails.delete(ip)
+    }
+  }
+}
+
+const disabled = process.env.LOGIN_GUARD === 'false'
+const limiter = disabled
+  ? { check: () => ({ blocked: false, retryAfter: 0 }), fail () {}, succeed () {} }
+  : createLimiter({ maxFails: MAX_FAILS, maxTotalFails: MAX_TOTAL_FAILS, lockMs: LOCK_MS })
 
 // Render and most hosts put the real client address first in X-Forwarded-For
 const clientIp = req => {
@@ -27,20 +73,13 @@ const clientIp = req => {
   return ((fwd ? fwd.split(',')[0] : req.socket.remoteAddress) || '').trim()
 }
 
-const retryAfter = (times, now) => Math.ceil((times[0] + LOCK_MS - now) / 1000)
-
 const middleware = (req, res, next) => {
   if (req.method !== 'POST' || req.path !== '/auth/token') return next()
 
-  const now = Date.now()
   const ip = clientIp(req)
-  const ipFails = recent(fails.get(ip) || [], now)
-  allFails = recent(allFails, now)
-
-  const blocked = ipFails.length >= MAX_FAILS ? ipFails
-    : allFails.length >= MAX_TOTAL_FAILS ? allFails : null
-  if (blocked) {
-    res.set('Retry-After', String(retryAfter(blocked, now)))
+  const status = limiter.check(ip)
+  if (status.blocked) {
+    res.set('Retry-After', String(status.retryAfter))
     return res.status(429).json({ error: 'too_many_attempts', message: 'Too many failed logins. Try again later.' })
   }
 
@@ -49,21 +88,12 @@ const middleware = (req, res, next) => {
   const end = res.end
   res.end = function (...args) {
     if (res.statusCode >= 400 && res.statusCode < 500) {
-      ipFails.push(now)
-      fails.set(ip, ipFails)
-      allFails.push(now)
-      if (ipFails.length === MAX_FAILS) console.warn('Login guard: blocking ' + ip + ' after ' + MAX_FAILS + ' failed logins')
-      if (allFails.length === MAX_TOTAL_FAILS) console.warn('Login guard: blocking all logins after ' + MAX_TOTAL_FAILS + ' failed logins')
+      limiter.fail(ip, { global: true })
       setTimeout(() => end.apply(res, args), FAIL_DELAY_MS)
       return res
     }
-    if (res.statusCode < 300) fails.delete(ip)
+    if (res.statusCode < 300) limiter.succeed(ip)
     return end.apply(res, args)
-  }
-
-  // Drop IPs whose failures have all expired, so the map doesn't grow forever
-  if (fails.size > 1000) {
-    for (const [k, v] of fails) if (!recent(v, now).length) fails.delete(k)
   }
   next()
 }
@@ -76,6 +106,10 @@ const safeEqual = (a, b) => {
 }
 
 module.exports = {
-  middleware: process.env.LOGIN_GUARD === 'false' ? null : middleware,
-  safeEqual
+  middleware: disabled ? null : middleware,
+  safeEqual,
+  createLimiter,
+  limiter,
+  clientIp,
+  FAIL_DELAY_MS
 }
