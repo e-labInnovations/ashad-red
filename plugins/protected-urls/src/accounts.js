@@ -44,6 +44,13 @@ function createAccounts ({ editorAccount, getConfig, limiter, now }) {
         return false
     }
 
+    // A signed session token for the account, valid for session.MAX_AGE_MS.
+    function issueToken (account) {
+        const fp = fingerprintFor(account)
+        if (!fp) throw new Error('protected-urls: cannot issue a session for ' + account)
+        return session.sign({ account, exp: now() + session.MAX_AGE_MS, fp }, getConfig().secret)
+    }
+
     // Returns { account, editorUser }: account is 'editor' / 'viewer' if the credentials
     // match, else null. editorUser says the username was the editor's (a failure then
     // counts toward the global lock). When the viewer has the editor's username, either
@@ -84,7 +91,7 @@ function createAccounts ({ editorAccount, getConfig, limiter, now }) {
         }
     }
 
-    return { currentEditor, cookieValid, attempt }
+    return { currentEditor, cookieValid, issueToken, attempt }
 }
 
 module.exports = { createAccounts }

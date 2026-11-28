@@ -5,6 +5,7 @@ const bcrypt = require('bcryptjs')
 const paths = require('./paths')
 const session = require('./session')
 const { createAccounts } = require('./accounts')
+const { createLoginRoutes, safeNext } = require('./login')
 const pages = require('./pages')
 const loginGuard = require('../../../loginguard')
 
@@ -98,6 +99,7 @@ function createGuard ({
 
     const accounts = createAccounts({ editorAccount, getConfig: () => config, limiter, now })
     const { currentEditor } = accounts
+    const login = createLoginRoutes({ accounts, limiter, failDelayMs, sleep })
 
     function parseBasic (header) {
         const m = /^Basic\s+(\S+)\s*$/i.exec(header)
@@ -113,6 +115,8 @@ function createGuard ({
     // Decides what to do with a request. Results:
     //   public | ok | unready | bad-path | blocked (+retryAfter) | bad-credentials | no-auth
     async function evaluate (rawPath, headers, ip) {
+        // Protection off: pass everything through untouched, odd spellings included.
+        if (config && config.secret && !config.enabled) return { result: 'public' }
         const path = paths.cleanRequestPath(rawPath)
         if (path === null) return { result: 'bad-path' }
         if (paths.isAlwaysPublic(path, adminRoot)) return { result: 'public' }
@@ -155,27 +159,52 @@ function createGuard ({
         return (req.method === 'GET' || req.method === 'HEAD') && /text\/html/i.test(req.headers.accept || '')
     }
 
+    // next is relative to the mount (req.url); the login POST adds req.baseUrl back.
     function loginRedirect (req) {
-        const original = req.originalUrl || req.url || req.path
+        const original = req.url || req.path
         return (req.baseUrl || '') + '/_auth/login?next=' + encodeURIComponent(original)
+    }
+
+    // The cleaned path when it is /_auth or below, else null.
+    function authPath (rawPath) {
+        const path = paths.cleanRequestPath(rawPath)
+        return path !== null && /^\/_auth(\/|$)/i.test(path) ? path : null
+    }
+
+    // Login and logout work whenever the guard is ready, even with protection off,
+    // so a logout link never breaks.
+    function handleAuth (req, res, path) {
+        if (!config || !config.secret) return replyStarting(res)
+        return login.handle(req, res, path).catch(err => {
+            log.error('protected-urls: login route failed: ' + (err && err.stack ? err.stack : err))
+            if (!res.headersSent) reply(res, 500, text, 'Internal error')
+        })
+    }
+
+    function replyStarting (res) {
+        return reply(res, 503, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '5' }, pages.renderStarting())
     }
 
     function middleware ({ staticFiles }) {
         return (req, res, next) => {
             Promise.resolve()
                 .then(() => {
+                    const auth = staticFiles ? null : authPath(req.path)
+                    if (auth) return { result: 'auth', path: auth }
                     if (staticFiles && !config) return { result: 'public' }
                     return evaluate(req.path, req.headers || {}, loginGuard.clientIp(req))
                 })
-                .then(({ result, retryAfter }) => {
+                .then(({ result, retryAfter, path }) => {
                     switch (result) {
+                    case 'auth':
+                        return handleAuth(req, res, path)
                     case 'public':
                     case 'ok':
                         return next()
                     case 'bad-path':
                         return reply(res, 400, text, 'Bad request')
                     case 'unready':
-                        return reply(res, 503, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '5' }, pages.renderStarting())
+                        return replyStarting(res)
                     case 'blocked':
                         return reply(res, 429, { ...text, 'Retry-After': String(retryAfter) }, 'Too many failed logins. Try again later.')
                     default:
@@ -307,4 +336,4 @@ function createGuard ({
     }
 }
 
-module.exports = { createGuard }
+module.exports = { createGuard, safeNext }

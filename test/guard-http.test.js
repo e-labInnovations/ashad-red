@@ -214,7 +214,9 @@ test('static middleware applies the same rules after load', async () => {
 test('/red/... and /_auth/... are never redirected or challenged', async () => {
     const { guard } = await protectedGuard({ paths: ['/'] })
     for (const path of ['/red', '/red/flows', '/RED/x', '/_auth/login', '/_auth/logout']) {
-        for (const mw of [guard.httpMiddleware, guard.staticMiddleware]) {
+        // the node-route middleware answers /_auth itself (see guard-login.test.js)
+        const mws = path.startsWith('/_auth') ? [guard.staticMiddleware] : [guard.httpMiddleware, guard.staticMiddleware]
+        for (const mw of mws) {
             const r = await run(mw, { path, headers: page })
             assert.equal(r.next, true, path)
             const p = await run(mw, { method: 'POST', path, headers: { 'Content-Type': 'application/json' } })
@@ -639,4 +641,19 @@ test('failed Basic with the editor username counts globally; other usernames per
         await run(g.httpMiddleware, { path: '/dashboard', headers: { Authorization: basic('admin', 'x') }, ip: '10.7.0.' + i })
     }
     assert.equal(limiter.check('10.7.1.1', T0).blocked, true)
+})
+
+// ---------------------------------------------------------------- R15
+
+test('protection off: every path passes untouched, even ones that would be 400 when on', async () => {
+    const { guard } = await readyGuard()
+    for (const path of ['/open%2Fx', '/dashboard/../red', '/%E0%A4%A', '/api/..']) {
+        for (const mw of [guard.httpMiddleware, guard.staticMiddleware]) {
+            assert.equal((await run(mw, { path, headers: page })).next, true, path)
+        }
+        assert.equal(await guard.checkRequest({ path, headers: {} }, '10.0.0.1'), 'public', path)
+    }
+    // still 400 when on, even for a path that is not listed
+    const on = (await protectedGuard()).guard
+    assert.equal((await run(on.httpMiddleware, { path: '/open%2Fx', headers: page })).status, 400)
 })
