@@ -7,9 +7,10 @@ const pg = require('pg')
 const turso = require('../tursoutil')
 
 const TABLES = {
-  eConfigs: ['appname', 'flows', 'credentials', 'packages', 'settings', 'secureLink', 'sessions', 'protection'],
+  eConfigs: ['appname', 'flows', 'credentials', 'packages', 'settings', 'secureLink', 'sessions', 'protection', 'contextStore'],
   eLibs: ['appname', 'type', 'path', 'meta', 'body'],
-  ePrivateNodes: ['appname', 'packageName', 'data']
+  ePrivateNodes: ['appname', 'packageName', 'data'],
+  eContext: ['appname', 'scope', 'key', 'value']
 }
 
 const main = async () => {

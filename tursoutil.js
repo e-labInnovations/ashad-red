@@ -65,13 +65,21 @@ const createTable = async () => {
         appname TEXT NOT NULL,
         "packageName" TEXT,
         data TEXT
-      )`
+      )`,
+      `CREATE TABLE IF NOT EXISTS "eContext" (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        appname TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS "eContext_unique" ON "eContext"(appname, scope, key)'
     ],
     'write'
   ))
   // Added after the first release; add it to tables created before then
   const cols = await withRetry(() => client.execute('PRAGMA table_info("eConfigs")'))
-  for (const col of ['sessions', 'protection']) {
+  for (const col of ['sessions', 'protection', 'contextStore']) {
     if (!cols.rows.some((r) => r.name === col)) {
       await withRetry(() => client.execute(`ALTER TABLE "eConfigs" ADD COLUMN ${col} TEXT`))
     }
@@ -111,7 +119,7 @@ const loadConfig = async (appname) => {
   return null
 }
 
-const CONFIG_COLUMNS = ['flows', 'credentials', 'packages', 'settings', 'secureLink', 'sessions', 'protection']
+const CONFIG_COLUMNS = ['flows', 'credentials', 'packages', 'settings', 'secureLink', 'sessions', 'protection', 'contextStore']
 
 const saveConfig = async (appname, params) => {
   // Write only the columns being saved, so concurrent saves of different
@@ -224,6 +232,35 @@ const removePrivateNodes = async (appname) => {
   await doSQL(query, [JSON.stringify(appname)])
 }
 
+const loadContext = async (appname) => {
+  const data = await doSQL('SELECT scope, key, value FROM "eContext" WHERE appname = ?', [JSON.stringify(appname)])
+  const out = []
+  for (const row of data.rows) {
+    try {
+      out.push({ scope: row.scope, key: row.key, value: JSON.parse(row.value) })
+    } catch (err) {
+      console.warn('Skipping unreadable context value ' + row.scope + '/' + row.key + ': ' + err.message)
+    }
+  }
+  return out
+}
+
+// One batch (a single transaction): deletes first, then upserts
+const saveContext = async (appname, { upserts = [], deletes = [], deleteScopes = [] }) => {
+  if (!client) throw new Error('No Turso client')
+  const app = JSON.stringify(appname)
+  const stmts = [
+    ...deleteScopes.map((scope) => ({ sql: 'DELETE FROM "eContext" WHERE appname = ? AND scope = ?', args: [app, scope] })),
+    ...deletes.map((d) => ({ sql: 'DELETE FROM "eContext" WHERE appname = ? AND scope = ? AND key = ?', args: [app, d.scope, d.key] })),
+    ...upserts.map((u) => ({
+      sql: 'INSERT INTO "eContext"(appname, scope, key, value) VALUES(?, ?, ?, ?) ON CONFLICT(appname, scope, key) DO UPDATE SET value = excluded.value',
+      args: [app, u.scope, u.key, u.json]
+    }))
+  ]
+  if (!stmts.length) return
+  await withRetry(() => client.batch(stmts, 'write'))
+}
+
 exports.kind = 'turso'
 exports.isTransient = isTransient
 exports.init = init
@@ -237,3 +274,5 @@ exports.saveLib = saveLib
 exports.loadPrivateNodes = loadPrivateNodes
 exports.savePrivateNodes = savePrivateNodes
 exports.removePrivateNodes = removePrivateNodes
+exports.loadContext = loadContext
+exports.saveContext = saveContext

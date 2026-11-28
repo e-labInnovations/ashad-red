@@ -49,6 +49,15 @@ const createTable = async () => {
     );
     ALTER TABLE "eConfigs" ADD COLUMN IF NOT EXISTS sessions text;
     ALTER TABLE "eConfigs" ADD COLUMN IF NOT EXISTS protection text;
+    ALTER TABLE "eConfigs" ADD COLUMN IF NOT EXISTS "contextStore" text;
+    CREATE TABLE IF NOT EXISTS "eContext" (
+      id SERIAL PRIMARY KEY,
+      appname character varying(255) NOT NULL,
+      scope text NOT NULL,
+      key text NOT NULL,
+      value text
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS "eContext_unique" ON "eContext"(appname, scope, key);
   `
   await doSQL(query, null)
 }
@@ -81,7 +90,7 @@ const loadConfig = async (appname) => {
   return null
 }
 
-const CONFIG_COLUMNS = ['flows', 'credentials', 'packages', 'settings', 'secureLink', 'sessions', 'protection']
+const CONFIG_COLUMNS = ['flows', 'credentials', 'packages', 'settings', 'secureLink', 'sessions', 'protection', 'contextStore']
 
 const saveConfig = async (appname, params) => {
   // Write only the columns being saved, so concurrent saves of different
@@ -212,6 +221,48 @@ const removePrivateNodes = async (appname) => {
   await doSQL(query, [JSON.stringify(appname)])
 }
 
+const loadContext = async (appname) => {
+  const data = await doSQL('SELECT scope, key, value FROM "eContext" WHERE appname = $1', [JSON.stringify(appname)])
+  const out = []
+  for (const row of data.rows) {
+    try {
+      out.push({ scope: row.scope, key: row.key, value: JSON.parse(row.value) })
+    } catch (err) {
+      console.warn('Skipping unreadable context value ' + row.scope + '/' + row.key + ': ' + err.message)
+    }
+  }
+  return out
+}
+
+// One transaction: deletes first, then upserts
+const saveContext = async (appname, { upserts = [], deletes = [], deleteScopes = [] }) => {
+  if (!pool) throw new Error('No PG instance')
+  if (!upserts.length && !deletes.length && !deleteScopes.length) return
+  const app = JSON.stringify(appname)
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    for (const scope of deleteScopes) {
+      await client.query('DELETE FROM "eContext" WHERE appname = $1 AND scope = $2', [app, scope])
+    }
+    for (const d of deletes) {
+      await client.query('DELETE FROM "eContext" WHERE appname = $1 AND scope = $2 AND key = $3', [app, d.scope, d.key])
+    }
+    for (const u of upserts) {
+      await client.query(
+        'INSERT INTO "eContext"(appname, scope, key, value) VALUES($1, $2, $3, $4) ON CONFLICT (appname, scope, key) DO UPDATE SET value = EXCLUDED.value',
+        [app, u.scope, u.key, u.json]
+      )
+    }
+    await client.query('COMMIT')
+  } catch (err) {
+    try { await client.query('ROLLBACK') } catch (e) { /* connection already gone */ }
+    throw err
+  } finally {
+    client.release()
+  }
+}
+
 exports.kind = 'postgres'
 exports.init = initPG
 exports.initPG = initPG
@@ -225,3 +276,5 @@ exports.saveLib = saveLib
 exports.loadPrivateNodes = loadPrivateNodes
 exports.savePrivateNodes = savePrivateNodes
 exports.removePrivateNodes = removePrivateNodes
+exports.loadContext = loadContext
+exports.saveContext = saveContext
