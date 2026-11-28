@@ -53,7 +53,7 @@ test.before(async () => {
 
     settings = {
         userDir,
-        flowFile: 'flows.json',
+        flowFile: path.join(userDir, 'flows.json'),
         credentialSecret: false,
         httpAdminRoot: '/red',
         httpNodeRoot: '/',
