@@ -2,7 +2,7 @@
 # Values marked sync: false are asked for when the blueprint is deployed.
 services:
   - type: web
-    name: ashad-red
+    name: nodered
     runtime: node
     plan: free
     buildCommand: npm install
@@ -20,7 +20,7 @@ services:
         sync: false
       # Row key for this instance's data. Change it to run several instances on one database.
       - key: APP_NAME
-        value: ashad-nodered
+        value: nodered-001
       - key: NODE_RED_USERNAME
         sync: false
       - key: NODE_RED_PASSWORD
