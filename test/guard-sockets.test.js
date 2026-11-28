@@ -1,5 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const { EventEmitter } = require('node:events')
 const { createGuard } = require('../plugins/protected-urls/src/guard')
 const session = require('../plugins/protected-urls/src/session')
 const { createLimiter } = require('../loginguard')
@@ -70,17 +71,29 @@ function basic (user, pass) {
 
 let nextId = 1
 function fakeSocket ({ url = '/dashboard/socket.io/?EIO=4&transport=polling', headers = {}, xdomain = false, ip = '10.0.0.5', connUrl } = {}) {
+    // client.conn models the engine.io connection: an emitter with readyState.
+    const conn = new EventEmitter()
+    conn.request = { url: connUrl || url }
+    conn.readyState = 'open'
+    conn.close = () => {
+        socket.closed = true
+        conn.readyState = 'closed'
+        conn.emit('close', 'forced close')
+    }
     const socket = {
         id: 's' + nextId++,
         handlers: {},
         closed: false,
+        connected: false,
         disconnected: null,
         handshake: { headers, xdomain, url, address: ip },
         request: { headers, socket: { remoteAddress: ip } },
-        client: { conn: { request: { url: connUrl || url }, close () { socket.closed = true } } },
+        client: { conn },
         disconnect (close) {
             socket.disconnected = close
-            if (socket.handlers.disconnect) socket.handlers.disconnect('server namespace disconnect')
+            const wasConnected = socket.connected
+            socket.connected = false
+            if (wasConnected && socket.handlers.disconnect) socket.handlers.disconnect('server namespace disconnect')
         },
         on (event, fn) { socket.handlers[event] = fn }
     }
@@ -99,7 +112,10 @@ function connect (guard, socket) {
             origDisconnect(close)
             resolve({ ended: 'disconnect' })
         }
-        guard.ioMiddleware(socket, (...args) => resolve({ next: args }))
+        guard.ioMiddleware(socket, (...args) => {
+            if (args.length === 0) socket.connected = true
+            resolve({ next: args })
+        })
     })
 }
 
@@ -157,10 +173,12 @@ test('pattern covering the base, or /, also protects the socket', async () => {
 
 test('unrelated patterns and disabled protection let the socket through without auth', async () => {
     const a = await protectedGuard({ paths: ['/api'] })
+    a.guard.setDashboardBases(['/dashboard'])
     assert.deepEqual((await connect(a.guard, fakeSocket())).next, [])
     const b = await protectedGuard({ paths: ['/dashboard'], enabled: false })
     assert.deepEqual((await connect(b.guard, fakeSocket())).next, [])
     const c = await protectedGuard({ paths: ['/dashboard2'] })
+    c.guard.setDashboardBases(['/dashboard'])
     assert.deepEqual((await connect(c.guard, fakeSocket())).next, [])
 })
 
@@ -175,10 +193,45 @@ test('socket base comes from the handshake path, with setDashboardBases as the s
 
 test('httpNodeRoot is stripped from the socket path', async () => {
     const { guard } = await protectedGuard({ paths: ['/dashboard'], httpNodeRoot: '/api/' })
+    guard.setDashboardBases(['/dashboard', '/other'])
     const r = await connect(guard, fakeSocket({ url: '/api/dashboard/socket.io/?EIO=4&transport=polling' }))
     assert.equal(r.next[0].message, 'Unauthorized')
     const other = await connect(guard, fakeSocket({ url: '/api/other/socket.io/?EIO=4&transport=polling' }))
     assert.deepEqual(other.next, [])
+})
+
+test('extra segments after /socket.io/ cannot move the socket off its base', async () => {
+    const { guard, store } = await protectedGuard({ paths: ['/dashboard/grades'] })
+    guard.setDashboardBases(['/dashboard'])
+    const urls = [
+        '/dashboard/socket.io/x?EIO=4&transport=polling',
+        '/dashboard/socket.io/socket.io/?EIO=4',
+        '/DASHBOARD/Socket.IO/x?EIO=4&transport=polling',
+        '/dashboard/socket.io/x/y?EIO=4&transport=polling'
+    ]
+    for (const url of urls) {
+        assert.equal((await connect(guard, fakeSocket({ url }))).next[0].message, 'Unauthorized', url)
+        assert.deepEqual((await connect(guard, fakeSocket({ url, headers: { cookie: viewerCookie(store) } }))).next, [], url)
+    }
+})
+
+test('without a known base, the path is cut at the first socket.io segment', async () => {
+    const { guard } = await protectedGuard({ paths: ['/dashboard/grades'] })
+    // No bases learned: an unknown base needs a login while protection is on.
+    const r = await connect(guard, fakeSocket({ url: '/dashboard/socket.io/socket.io/?EIO=4' }))
+    assert.equal(r.next[0].message, 'Unauthorized')
+    const other = await connect(guard, fakeSocket({ url: '/elsewhere/socket.io/?EIO=4' }))
+    assert.equal(other.next[0].message, 'Unauthorized')
+})
+
+test('unknown base needs a login while protection is enabled, even with unrelated patterns', async () => {
+    const { guard, store } = await protectedGuard({ paths: ['/api'] })
+    guard.setDashboardBases(['/dashboard'])
+    const url = '/unknown/socket.io/?EIO=4&transport=polling'
+    assert.equal((await connect(guard, fakeSocket({ url }))).next[0].message, 'Unauthorized')
+    assert.deepEqual((await connect(guard, fakeSocket({ url, headers: { cookie: editorCookie(store) } }))).next, [])
+    const off = await protectedGuard({ paths: ['/api'], enabled: false })
+    assert.deepEqual((await connect(off.guard, fakeSocket({ url }))).next, [])
 })
 
 test('odd socket paths are refused when protection is on', async () => {
@@ -236,6 +289,7 @@ test('editor sockets are dropped when the editor account vanishes', async () => 
 
 test('anonymous sockets are dropped once their base becomes protected', async () => {
     const { guard } = await protectedGuard({ paths: ['/api'] })
+    guard.setDashboardBases(['/dashboard', '/other'])
     const anon = fakeSocket()
     const other = fakeSocket({ url: '/other/socket.io/?EIO=4&transport=polling' })
     assert.deepEqual((await connect(guard, anon)).next, [])
@@ -250,8 +304,37 @@ test('disconnected sockets are forgotten', async () => {
     const viewer = fakeSocket({ headers: { cookie: viewerCookie(store) } })
     assert.deepEqual((await connect(guard, viewer)).next, [])
     viewer.handlers.disconnect('transport close')
-    viewer.disconnect = () => assert.fail('should not be disconnected again')
+    let kicked = false
+    viewer.disconnect = () => { kicked = true }
     await guard.update({ enabled: true, paths: ['/dashboard'], viewer: null })
+    assert.equal(kicked, false, 'should not be disconnected again')
+})
+
+test('a handshake whose connection closes without a disconnect event is forgotten', async () => {
+    const { guard, store } = await protectedGuard()
+    const viewer = fakeSocket({ headers: { cookie: viewerCookie(store) } })
+    assert.deepEqual((await connect(guard, viewer)).next, [])
+    // socket.io cleans up a socket whose conn closed before connect, without 'disconnect'.
+    viewer.connected = false
+    viewer.client.conn.readyState = 'closed'
+    viewer.client.conn.emit('close', 'transport close')
+    let kicked = false
+    viewer.disconnect = () => { kicked = true }
+    await guard.update({ enabled: true, paths: ['/dashboard'], viewer: null })
+    assert.equal(kicked, false, 'should have been untracked')
+})
+
+test('recheck prunes tracked sockets that are no longer connected', async () => {
+    const { guard, store } = await protectedGuard()
+    const viewer = fakeSocket({ headers: { cookie: viewerCookie(store) } })
+    assert.deepEqual((await connect(guard, viewer)).next, [])
+    viewer.connected = false
+    viewer.client.conn.readyState = 'closed'
+    viewer.client.conn.removeAllListeners('close')
+    let kicked = false
+    viewer.disconnect = () => { kicked = true }
+    await guard.update({ enabled: true, paths: ['/dashboard'], viewer: null })
+    assert.equal(kicked, false, 'should have been pruned')
 })
 
 // ---------------------------------------------------------------- websocket in

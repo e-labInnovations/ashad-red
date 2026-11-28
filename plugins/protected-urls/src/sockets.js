@@ -10,7 +10,7 @@ const loginGuard = require('../../../loginguard')
 // fingerprintFor(account) comes from accounts.js.
 function createSockets ({ getConfig, getDashboardBases, adminRoot, httpNodeRoot = '/', evaluate, checkAuth, fingerprintFor, log }) {
     const root = paths.normalizePattern(httpNodeRoot || '/')
-    const tracked = new Map() // socket.id -> { socket, account, fp, base }
+    const tracked = new Map() // socket.id -> { socket, account, fp, where: { base, known } }
 
     const errText = err => (err && err.stack ? err.stack : String(err))
 
@@ -31,22 +31,39 @@ function createSockets ({ getConfig, getDashboardBases, adminRoot, httpNodeRoot 
         return raw
     }
 
-    // The dashboard base for a socket.io handshake URL, relative to httpNodeRoot,
-    // or null when the path is an odd spelling.
+    // The dashboard base for a socket.io handshake URL, relative to httpNodeRoot:
+    // { base, known }. engine.io accepts any URL that starts with its path, so
+    // /dashboard/socket.io/x/y still belongs to /dashboard. A known base (from
+    // setDashboardBases) wins; otherwise the path is cut at its first socket.io
+    // segment. base is null for an odd spelling.
     function socketBase (url) {
-        const raw = stripRoot(rawPath(url).replace(/\/socket\.io\/?$/i, '')) || '/'
-        const base = paths.cleanRequestPath(raw)
-        if (base === null) return null
-        const lower = base.toLowerCase()
-        return getDashboardBases().find(b => b.toLowerCase() === lower) || base
+        const raw = stripRoot(rawPath(url))
+        const lowerRaw = raw.toLowerCase()
+        let known = null
+        for (const b of getDashboardBases()) {
+            const prefix = (b === '/' ? '' : b.toLowerCase()) + '/socket.io'
+            if ((lowerRaw === prefix || lowerRaw.startsWith(prefix + '/')) && (!known || b.length > known.length)) known = b
+        }
+        if (known) return { base: known, known: true }
+        const segs = raw.split('/')
+        const at = segs.findIndex(seg => seg.toLowerCase() === 'socket.io')
+        const cut = at === -1 ? raw : segs.slice(0, at).join('/')
+        return { base: paths.cleanRequestPath(cut || '/'), known: false }
     }
 
     // A dashboard has one socket for all its pages, so any overlapping pattern counts.
-    function needsAuth (config, base) {
+    // A socket that isn't on a known dashboard base always needs a login (fail closed).
+    function needsAuth (config, { base, known }) {
         if (!config.enabled) return false
-        if (base === null) return true
+        if (base === null || !known) return true
         if (paths.isAlwaysPublic(base, adminRoot)) return false
         return config.paths.some(p => paths.overlaps(p, base))
+    }
+
+    // Engine.io connections that closed during the handshake never emit 'disconnect'.
+    function isGone (socket) {
+        const conn = socket.client && socket.client.conn
+        return socket.connected === false && !!conn && conn.readyState !== 'open'
     }
 
     function socketIp (socket) {
@@ -60,13 +77,13 @@ function createSockets ({ getConfig, getDashboardBases, adminRoot, httpNodeRoot 
     async function checkSocket (socket) {
         const config = getConfig()
         if (!config || !config.secret) return { error: 'Unavailable' }
-        const base = socketBase(socket.handshake.url)
-        if (!needsAuth(config, base)) return { base, account: null, fp: null }
+        const where = socketBase(socket.handshake.url)
+        if (!needsAuth(config, where)) return { where, account: null, fp: null }
         const r = await checkAuth(socket.handshake.headers || {}, socketIp(socket))
         if (r.result !== 'ok') return { error: 'Unauthorized' }
         // A save while the check ran could have changed the rules; let the client retry.
         if (getConfig() !== config) return { error: 'Unauthorized' }
-        return { base, account: r.account, fp: fingerprintFor(r.account) }
+        return { where, account: r.account, fp: fingerprintFor(r.account) }
     }
 
     function ioMiddleware (socket, next) {
@@ -96,10 +113,13 @@ function createSockets ({ getConfig, getDashboardBases, adminRoot, httpNodeRoot 
             .then(r => {
                 if (r.error) return finish(new Error(r.error))
                 const id = socket.id
-                tracked.set(id, { socket, account: r.account, fp: r.fp, base: r.base })
-                socket.on('disconnect', () => {
+                tracked.set(id, { socket, account: r.account, fp: r.fp, where: r.where })
+                const untrack = () => {
                     if (tracked.get(id) && tracked.get(id).socket === socket) tracked.delete(id)
-                })
+                }
+                socket.on('disconnect', untrack)
+                const conn = socket.client && socket.client.conn
+                if (conn && typeof conn.once === 'function') conn.once('close', untrack)
                 finish()
             })
             .catch(err => {
@@ -113,7 +133,11 @@ function createSockets ({ getConfig, getDashboardBases, adminRoot, httpNodeRoot 
         const config = getConfig()
         if (!config) return
         for (const [id, e] of tracked) {
-            if (!needsAuth(config, e.base)) continue
+            if (isGone(e.socket)) {
+                tracked.delete(id)
+                continue
+            }
+            if (!needsAuth(config, e.where)) continue
             if (e.account && e.fp && fingerprintFor(e.account) === e.fp) continue
             tracked.delete(id)
             try {
