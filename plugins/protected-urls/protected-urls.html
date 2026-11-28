@@ -1,0 +1,452 @@
+<style>
+    #red-ui-settings-tab-protected-urls {
+        position: absolute;
+        top: 0;
+        right: 0;
+        left: 0;
+        bottom: 0;
+        padding: 8px 20px 20px;
+        overflow-y: auto;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-desc {
+        color: var(--red-ui-secondary-text-color);
+        margin: 4px 10px 8px;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-box {
+        background: var(--red-ui-form-tips-background);
+        border: 1px solid var(--red-ui-secondary-border-color);
+        border-radius: 2px;
+        padding: 8px 10px;
+        margin: 8px 10px;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-warning {
+        border-left: 4px solid var(--red-ui-text-color-warning);
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-warning i.fa {
+        color: var(--red-ui-text-color-warning);
+        margin-right: 4px;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-error {
+        color: var(--red-ui-text-color-error);
+        font-size: 0.9em;
+        margin-top: 3px;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-note {
+        color: var(--red-ui-text-color-warning);
+        font-size: 0.9em;
+        margin-top: 3px;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-input-error {
+        border-color: var(--red-ui-form-input-border-error-color) !important;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-list {
+        margin: 5px 10px 0;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-list input[type=text] {
+        width: 100%;
+        box-sizing: border-box;
+        margin: 0;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-indent {
+        margin-left: 20px;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-field {
+        flex: 1;
+        max-width: 300px;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-field input {
+        width: 100%;
+        box-sizing: border-box;
+        margin: 0;
+    }
+    #red-ui-settings-tab-protected-urls .red-ui-pu-actions {
+        text-align: right;
+        padding: 10px;
+    }
+</style>
+
+<script type="text/javascript">
+(function () {
+    var API_URL = 'protected-urls/config';
+    var SHARED_NOTE = 'This dashboard shares one live connection, so all its pages will need a login.';
+
+    // Sorts the server's { field, index?, message } errors into the place each one is shown.
+    function groupErrors (errors, rowCount) {
+        var out = { rows: {}, enabled: [], paths: [], username: [], password: [], viewer: [], general: [] };
+        (Array.isArray(errors) ? errors : []).forEach(function (e) {
+            var message = e && typeof e.message === 'string' && e.message ? e.message : 'Something is not right here';
+            var field = e && e.field;
+            if (field === 'paths' && typeof e.index === 'number' && e.index >= 0 && e.index < rowCount) {
+                (out.rows[e.index] = out.rows[e.index] || []).push(message);
+            } else if (field === 'paths') {
+                out.paths.push(message);
+            } else if (field === 'enabled') {
+                out.enabled.push(message);
+            } else if (field === 'viewer.username') {
+                out.username.push(message);
+            } else if (field === 'viewer.password') {
+                out.password.push(message);
+            } else if (field === 'viewer') {
+                out.viewer.push(message);
+            } else {
+                out.general.push(message);
+            }
+        });
+        return out;
+    }
+
+    // Fills in anything missing from a config the server sent, so rendering never breaks.
+    function cleanConfig (cfg) {
+        var c = cfg && typeof cfg === 'object' ? cfg : {};
+        return {
+            enabled: c.enabled === true,
+            paths: Array.isArray(c.paths) ? c.paths.filter(function (p) { return typeof p === 'string'; }) : [],
+            viewer: c.viewer && typeof c.viewer.username === 'string' ? { username: c.viewer.username } : null,
+            editorLoginConfigured: c.editorLoginConfigured === true,
+            sharedConnectionWarnings: Array.isArray(c.sharedConnectionWarnings) ? c.sharedConnectionWarnings : []
+        };
+    }
+
+    function logoutUrl () {
+        var root = (RED.settings && RED.settings.httpNodeRoot) || '/';
+        return root.replace(/\/+$/, '') + '/_auth/logout';
+    }
+
+    function buildPane () {
+        var saved = cleanConfig(null);
+        var removePending = false;
+        var busy = false;
+
+        var pane = $('<div id="red-ui-settings-tab-protected-urls" class="red-ui-help"></div>');
+        var status = $('<div class="red-ui-pu-desc"></div>').text('Loading…').appendTo(pane);
+        var body = $('<div></div>').hide().appendTo(pane);
+
+        // ---------------------------------------------------------- which URLs
+        $('<h3></h3>').text('Protected URLs').appendTo(body);
+        $('<div class="red-ui-pu-desc"></div>')
+            .text('Visitors must log in before they can open these URLs. The Node-RED editor itself is never locked by this setting.')
+            .appendTo(body);
+
+        var editorWarning = $('<div class="red-ui-pu-box red-ui-pu-warning"></div>').hide().appendTo(body);
+        $('<i class="fa fa-warning"></i>').appendTo(editorWarning);
+        $('<span></span>')
+            .text('Your editor has no login, so anyone who can open it can change these settings. ' +
+                'Set NODE_RED_USERNAME and NODE_RED_PASSWORD, then restart Node-RED. ' +
+                'Until then, protected URLs only work with a viewer login.')
+            .appendTo(editorWarning);
+
+        var enabledRow = $('<div class="red-ui-settings-row"></div>').appendTo(body);
+        var enabledInput = $('<input type="checkbox" id="red-ui-pu-enabled">').appendTo(enabledRow);
+        $('<label for="red-ui-pu-enabled"></label>').text('Ask for a login on these URLs').appendTo(enabledRow);
+        var enabledReason = $('<div class="red-ui-pu-desc red-ui-pu-indent"></div>').hide().appendTo(body);
+        var enabledError = $('<div class="red-ui-pu-error red-ui-pu-indent"></div>').hide().appendTo(body);
+
+        var listWrap = $('<div class="red-ui-pu-list"></div>').appendTo(body);
+        var list = $('<ol></ol>').appendTo(listWrap).editableList({
+            addButton: 'add URL',
+            removable: true,
+            height: 'auto',
+            scrollOnAdd: false,
+            addItem: addRow
+        });
+        var pathsError = $('<div class="red-ui-pu-error"></div>').hide().appendTo(listWrap);
+
+        $('<div class="red-ui-pu-box"></div>')
+            .text('Tip: /dashboard also covers /dashboard/page1, /dashboard/page2 and everything else under it.')
+            .appendTo(body);
+
+        // ---------------------------------------------------------- who can log in
+        $('<h3></h3>').text('Who can log in').appendTo(body);
+
+        var editorLine = $('<div class="red-ui-settings-row"></div>').appendTo(body);
+        $('<i class="fa fa-user"></i>').css('margin-top', '3px').appendTo(editorLine);
+        var editorLineText = $('<span></span>').appendTo(editorLine);
+
+        var viewerLine = $('<div class="red-ui-settings-row"></div>').appendTo(body);
+        $('<i class="fa fa-users"></i>').css('margin-top', '3px').appendTo(viewerLine);
+        $('<span></span>').text('Viewer login (optional, to share with others)').appendTo(viewerLine);
+
+        var viewerBox = $('<div class="red-ui-pu-indent"></div>').appendTo(body);
+        var viewerHint = $('<div class="red-ui-pu-desc"></div>').appendTo(viewerBox);
+
+        var userRow = $('<div class="red-ui-settings-row"></div>').appendTo(viewerBox);
+        $('<label for="red-ui-pu-username"></label>').text('Username').appendTo(userRow);
+        var userField = $('<div class="red-ui-pu-field"></div>').appendTo(userRow);
+        var usernameInput = $('<input type="text" id="red-ui-pu-username" autocomplete="off">').appendTo(userField);
+        var usernameError = $('<div class="red-ui-pu-error"></div>').hide().appendTo(userField);
+
+        var passRow = $('<div class="red-ui-settings-row"></div>').appendTo(viewerBox);
+        $('<label for="red-ui-pu-password"></label>').text('Password').appendTo(passRow);
+        var passField = $('<div class="red-ui-pu-field"></div>').appendTo(passRow);
+        var passwordInput = $('<input type="password" id="red-ui-pu-password" autocomplete="new-password">').appendTo(passField);
+        var passwordError = $('<div class="red-ui-pu-error"></div>').hide().appendTo(passField);
+
+        var viewerError = $('<div class="red-ui-pu-error"></div>').hide().appendTo(viewerBox);
+
+        var removeRow = $('<div class="red-ui-settings-row"></div>').appendTo(viewerBox);
+        var removeButton = $('<button type="button" class="red-ui-button"></button>').appendTo(removeRow);
+        var removeNote = $('<span class="red-ui-pu-note"></span>')
+            .text('The viewer login will be removed when you click Save.')
+            .css('margin-top', '5px')
+            .hide()
+            .appendTo(removeRow);
+
+        var logoutLine = $('<div class="red-ui-pu-desc"></div>').css('margin-top', '15px').appendTo(body);
+        $('<span></span>').text('Logged-in visitors can log out at ').appendTo(logoutLine);
+        $('<code></code>').text(logoutUrl()).appendTo(logoutLine);
+
+        var generalError = $('<div class="red-ui-pu-error"></div>').css('padding', '0 10px').hide().appendTo(body);
+        var actions = $('<div class="red-ui-pu-actions"></div>').appendTo(body);
+        var saveButton = $('<button type="button" class="red-ui-button primary"></button>').text('Save').appendTo(actions);
+
+        // ---------------------------------------------------------- behaviour
+
+        function addRow (row, index, data) {
+            var input = $('<input type="text" class="red-ui-pu-path" placeholder="/dashboard">').appendTo(row);
+            $('<div class="red-ui-pu-error red-ui-pu-row-error"></div>').hide().appendTo(row);
+            $('<div class="red-ui-pu-note red-ui-pu-row-note"></div>').text(SHARED_NOTE).hide().appendTo(row);
+            input.val(typeof data.pattern === 'string' ? data.pattern : '');
+            input.on('input', function () {
+                showErrors(row.find('.red-ui-pu-row-error'), [], input);
+                updateNote(row);
+            });
+            updateNote(row);
+            if (data.pattern === undefined) input.trigger('focus');
+        }
+
+        // The note only shows for a pattern the server listed after the last load or save.
+        function updateNote (row) {
+            var value = $.trim(row.find('.red-ui-pu-path').val());
+            row.find('.red-ui-pu-row-note').toggle(saved.sharedConnectionWarnings.indexOf(value) !== -1);
+        }
+
+        // Rows still on screen, in order; a row fading out after delete is left out.
+        function liveRows () {
+            var rows = [];
+            list.editableList('items').each(function (i, el) {
+                var row = $(el);
+                if (!row.parent().hasClass('red-ui-editableList-item-deleting')) rows.push(row);
+            });
+            return rows;
+        }
+
+        function showErrors (el, messages, input) {
+            el.empty();
+            messages.forEach(function (m) { $('<div></div>').text(m).appendTo(el); });
+            el.toggle(messages.length > 0);
+            if (input) input.toggleClass('red-ui-pu-input-error', messages.length > 0);
+        }
+
+        function clearErrors () {
+            liveRows().forEach(function (row) {
+                showErrors(row.find('.red-ui-pu-row-error'), [], row.find('.red-ui-pu-path'));
+            });
+            showErrors(enabledError, []);
+            showErrors(pathsError, []);
+            showErrors(usernameError, [], usernameInput);
+            showErrors(passwordError, [], passwordInput);
+            showErrors(viewerError, []);
+            showErrors(generalError, []);
+        }
+
+        function viewerAvailable () {
+            if (removePending) return false;
+            if (saved.viewer) return true;
+            return $.trim(usernameInput.val()) !== '' && passwordInput.val() !== '';
+        }
+
+        // With no editor login and no viewer, nobody could log in, so the box can't be turned on.
+        function refreshEnable () {
+            var canEnable = saved.editorLoginConfigured || viewerAvailable();
+            var checked = enabledInput.prop('checked');
+            enabledInput.prop('disabled', !canEnable && !checked);
+            if (canEnable) {
+                enabledReason.hide();
+            } else {
+                enabledReason.text(checked
+                    ? 'There is no login yet, so this cannot stay on. Add a viewer login below, or turn this off.'
+                    : 'There is no login yet. Add a viewer login below to turn this on.').show();
+            }
+        }
+
+        function refreshViewer () {
+            usernameInput.prop('disabled', removePending);
+            passwordInput.prop('disabled', removePending);
+            removeRow.toggle(!!saved.viewer);
+            removeButton.text(removePending ? 'Keep viewer login' : 'Remove viewer login');
+            removeNote.toggle(removePending);
+            refreshEnable();
+        }
+
+        function render () {
+            removePending = false;
+            editorWarning.toggle(!saved.editorLoginConfigured);
+            editorLineText.text(saved.editorLoginConfigured
+                ? 'Your editor login (always)'
+                : 'Your editor login (not set up yet)');
+            enabledInput.prop('checked', saved.enabled);
+
+            list.editableList('empty');
+            list.editableList('addItems', saved.paths.map(function (p) { return { pattern: p }; }));
+
+            usernameInput.val(saved.viewer ? saved.viewer.username : '');
+            passwordInput.val('');
+            if (saved.viewer) {
+                passwordInput.attr('placeholder', 'leave blank to keep');
+                viewerHint.text('A viewer login is set. Share it with people who should see these URLs.');
+            } else {
+                passwordInput.attr('placeholder', 'at least 8 characters');
+                viewerHint.text('Fill in both to add one. Leave both empty if you don\'t need it.');
+            }
+            clearErrors();
+            refreshViewer();
+        }
+
+        function setBusy (value) {
+            busy = value;
+            saveButton.prop('disabled', value).toggleClass('disabled', value).text(value ? 'Saving…' : 'Save');
+        }
+
+        function load () {
+            status.empty().text('Loading…').show();
+            body.hide();
+            $.ajax({ url: API_URL, method: 'GET', dataType: 'json', cache: false })
+                .done(function (cfg) {
+                    saved = cleanConfig(cfg);
+                    render();
+                    status.hide();
+                    body.show();
+                })
+                .fail(function (xhr) {
+                    var data = xhr.responseJSON;
+                    var message = data && typeof data.error === 'string' && data.error
+                        ? data.error
+                        : 'Could not load the protected URL settings.';
+                    status.empty();
+                    $('<div class="red-ui-pu-error"></div>').text(message).appendTo(status);
+                    $('<button type="button" class="red-ui-button"></button>')
+                        .text('Try again')
+                        .css('margin-top', '8px')
+                        .on('click', load)
+                        .appendTo(status);
+                });
+        }
+
+        function buildViewer () {
+            if (removePending) return null;
+            var username = $.trim(usernameInput.val());
+            var password = passwordInput.val();
+            if (saved.viewer) {
+                var keep = { username: username };
+                if (password !== '') keep.password = password;
+                return keep;
+            }
+            if (username === '' && password === '') return null;
+            return { username: username, password: password };
+        }
+
+        function showSaveFailure (xhr, rows) {
+            var data = xhr.responseJSON;
+            var serverMessage = data && typeof data.error === 'string' && data.error ? data.error : '';
+            if (xhr.status === 400 && data && Array.isArray(data.errors)) {
+                var g = groupErrors(data.errors, rows.length);
+                rows.forEach(function (row, i) {
+                    showErrors(row.find('.red-ui-pu-row-error'), g.rows[i] || [], row.find('.red-ui-pu-path'));
+                });
+                showErrors(enabledError, g.enabled);
+                showErrors(pathsError, g.paths);
+                showErrors(usernameError, g.username, usernameInput);
+                showErrors(passwordError, g.password, passwordInput);
+                showErrors(viewerError, g.viewer);
+                showErrors(generalError, g.general.length
+                    ? g.general.concat(['Nothing was saved.'])
+                    : ['Nothing was saved. Fix the marked fields, then click Save again.']);
+                return;
+            }
+            var message;
+            if (xhr.status === 503) {
+                message = (serverMessage || 'Node-RED is still starting.') +
+                    (/try again/i.test(serverMessage) ? '' : ' Please try again in a moment.');
+            } else if (xhr.status === 0) {
+                message = 'Could not reach Node-RED. Check that it is running, then try again.';
+            } else if (xhr.status === 401 || xhr.status === 403) {
+                message = 'You are not allowed to change these settings. Log in to the editor again, then try again.';
+            } else {
+                message = (serverMessage || 'Could not save the settings.') + ' Nothing was changed.';
+            }
+            showErrors(generalError, [message]);
+        }
+
+        function save () {
+            if (busy) return;
+            clearErrors();
+            var rows = liveRows();
+            var values = rows.map(function (row) { return $.trim(row.find('.red-ui-pu-path').val()); });
+            var hasProblem = false;
+            values.forEach(function (v, i) {
+                var message = null;
+                if (v === '') message = 'Type a URL here, or delete this row';
+                else if (v.charAt(0) !== '/') message = 'Must start with / (for example /' + v + ')';
+                if (message) {
+                    hasProblem = true;
+                    showErrors(rows[i].find('.red-ui-pu-row-error'), [message], rows[i].find('.red-ui-pu-path'));
+                }
+            });
+            if (hasProblem) {
+                showErrors(generalError, ['Nothing was saved. Fix the marked rows, then click Save again.']);
+                return;
+            }
+
+            var payload = { enabled: enabledInput.prop('checked'), paths: values, viewer: buildViewer() };
+            setBusy(true);
+            $.ajax({
+                url: API_URL,
+                method: 'PUT',
+                contentType: 'application/json',
+                data: JSON.stringify(payload),
+                dataType: 'json'
+            })
+                .done(function (cfg) {
+                    saved = cleanConfig(cfg);
+                    render();
+                    RED.notify('Protected URLs saved', 'success');
+                })
+                .fail(function (xhr) { showSaveFailure(xhr, rows); })
+                .always(function () { setBusy(false); });
+        }
+
+        enabledInput.on('change', refreshEnable);
+        usernameInput.on('input', function () {
+            showErrors(usernameError, [], usernameInput);
+            refreshEnable();
+        });
+        passwordInput.on('input', function () {
+            showErrors(passwordError, [], passwordInput);
+            refreshEnable();
+        });
+        removeButton.on('click', function () {
+            removePending = !removePending;
+            if (removePending) {
+                showErrors(usernameError, [], usernameInput);
+                showErrors(passwordError, [], passwordInput);
+            }
+            refreshViewer();
+        });
+        saveButton.on('click', save);
+
+        load();
+        return pane;
+    }
+
+    RED.plugins.registerPlugin('protected-urls', {
+        onadd: function () {
+            RED.userSettings.add({
+                id: 'protected-urls',
+                title: 'Protected URLs',
+                get: buildPane,
+                close: function () {}
+            });
+        }
+    });
+})();
+</script>
