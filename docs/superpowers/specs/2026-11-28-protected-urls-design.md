@@ -165,9 +165,9 @@ both sides shares one instance. Verify this in a test.
 - Failed logins go through the same per-IP and global rate limit as the editor
   (`loginguard.js`, refactored so both can use it). Locked out → `429` with a friendly message.
 - **Failed `Authorization: Basic` headers on protected URLs (my call)** count toward the
-  **per-IP** limit only, not the global one. Otherwise a protected URL would be an unthrottled
-  way to guess the editor password. Keeping them out of the global counter means a broken
-  webhook or cron caller can't lock the student out of the editor.
+  **per-IP** limit. When the username in the header is the editor's, they also count toward the
+  global lock, so a protected URL can't be used as an unthrottled way to guess the editor
+  password. A broken caller using a viewer or unknown username can't lock the student out.
 
 ### Session cookie
 
@@ -282,8 +282,8 @@ Logged-in visitors see a "Log out" link at /_auth/logout
   and accepted with it, including when only a sub-page pattern like `/dashboard/grades` is set,
   and that removing the viewer account disconnects a viewer's open socket.
 - A `websocket in` node on a protected path refuses the upgrade without auth.
-- Failed Basic headers on a protected URL get `429` after the per-IP limit, and don't count
-  toward the global editor lock.
+- Failed Basic headers on a protected URL get `429` after the per-IP limit; ones that use the
+  editor username also count toward the global editor lock.
 - Plugin and `settings.js` share one guard module instance (save via admin API → middleware
   sees the new rules).
 - README section for students: where the tab is, what each field means, how to log out.

@@ -26,7 +26,7 @@
 
 ## Review Focus
 
-1. **Encoded or odd path spellings** (`/%64ashboard`, `//dashboard`, `/dashboard/./x`, `/dashboard/../open`): expected to be matched against the decoded, slash-collapsed, dot-resolved path, so none of them slip past a `/dashboard` rule; a malformed `%` escape gets `400`. Test in Task 1 and Task 5.
+1. **Encoded or odd path spellings** (`/%64ashboard`, `//dashboard`, `/dashboard/./x`, `/dashboard/../open`): expected to be matched against the decoded, slash-collapsed path, so none of them slip past a `/dashboard` rule; paths with `.`/`..` segments, encoded `/` or `\`, or a malformed `%` escape get `400` (implemented that way: Express routes the raw path, so such URLs can't be judged safely). Test in Task 1 and Task 5.
 2. **`next` redirect abuse** (`//evil.com`, `/\evil.com`, `https://evil.com`, `javascript:`): expected to redirect to `/`. Test in Task 6.
 3. **Viewer username same as editor username**: expected to log in if the password matches either account, without telling which one failed. Test in Task 5.
 4. **Enable with no account at all** (editor env vars unset, no viewer): server refuses `enabled: true` with a clear error, so nothing claims to be protected while it isn't. Test in Task 5.
@@ -65,7 +65,7 @@
 - Produces:
   - `normalizePattern(p: string) -> string` (trim; strip one trailing `/*`; strip trailing `/` except root)
   - `validatePatterns(list: string[]) -> { patterns: string[], errors: { index: number, message: string }[] }`
-  - `cleanRequestPath(raw: string) -> string | null` (percent-decode, collapse `//`, resolve `.`/`..`; `null` on malformed escape)
+  - `cleanRequestPath(raw: string) -> string | null` (percent-decode, collapse `//`; `null` on malformed escape, `.`/`..` segments, or encoded `/` `\`)
   - `matches(patterns: string[], path: string) -> boolean` (segment prefix match)
   - `overlaps(pattern: string, base: string) -> boolean` (either is a segment prefix of the other)
   - `isAlwaysPublic(path: string, adminRoot: string) -> boolean` (`adminRoot` and below, `/_auth` and below)
@@ -83,8 +83,9 @@ assert.equal(matches(['/dashboard'], '/dashboard/page1'), true)
 assert.equal(matches(['/dashboard'], '/dashboards'), false)
 assert.equal(matches(['/'], '/anything'), true)
 assert.equal(cleanRequestPath('/%64ashboard'), '/dashboard')
-assert.equal(cleanRequestPath('//dashboard/./x'), '/dashboard/x')
-assert.equal(cleanRequestPath('/dashboard/../open'), '/open')
+assert.equal(cleanRequestPath('//dashboard/x'), '/dashboard/x')
+assert.equal(cleanRequestPath('/dashboard/./x'), null)
+assert.equal(cleanRequestPath('/dashboard/../open'), null)
 assert.equal(cleanRequestPath('/%E0%A4%A'), null)
 assert.equal(overlaps('/dashboard/grades', '/dashboard'), true)
 assert.equal(overlaps('/', '/dashboard'), true)
@@ -95,7 +96,7 @@ assert.equal(isAlwaysPublic('/redirect', '/red'), false)
 ```
 
 - [ ] **Step 3:** `npm test` → FAIL (module not found).
-- [ ] **Step 4: Implement `paths.js`.** Matching is case-sensitive. Validation messages are short and beginner-readable, e.g. `"Must start with /"`, `"No spaces allowed"`, `"Already in the list"`.
+- [ ] **Step 4: Implement `paths.js`.** Matching is case-insensitive (Express routes are). Validation messages are short and beginner-readable, e.g. `"Must start with /"`, `"No spaces allowed"`, `"Already in the list"`.
 - [ ] **Step 5:** `npm test` → PASS.
 - [ ] **Step 6: Commit** `Add path rules for protected URLs`.
 
@@ -180,7 +181,7 @@ assert.equal(isAlwaysPublic('/redirect', '/red'), false)
   - protection off, or path not listed → `next()`.
   - listed path, no auth, `GET` with `Accept: text/html` → `302` to `/_auth/login?next=%2Fdashboard`.
   - listed path, no auth, `POST` with `Content-Type: application/json` → `401`, header `WWW-Authenticate: Basic realm="Protected"`.
-  - valid `Authorization: Basic` for editor → `next()`; for viewer → `next()`; wrong → `401` and counts as `limiter.fail(ip, { global: false })`; after per-IP limit → `429` with `Retry-After`.
+  - valid `Authorization: Basic` for editor → `next()`; for viewer → `next()`; wrong → `401` and counts as `limiter.fail(ip, { global: false })` per-IP, and also globally when the header's username is the editor's; after per-IP limit → `429` with `Retry-After`.
   - valid `nr_auth` cookie → `next()`; cookie whose `fp` no longer matches (viewer password changed via `update`) → treated as no auth.
   - viewer username equal to editor username: either password works.
   - `/%64ashboard` with `/dashboard` listed → treated as protected; `/%E0%A4%A` → `400`.

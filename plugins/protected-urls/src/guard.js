@@ -1,6 +1,6 @@
 // The protected-URL guard: holds the current rules in memory, checks accounts,
 // and answers HTTP requests for node routes (httpNodeAuth) and static files
-// (httpStaticMiddleware). One instance is shared by settings.js and the editor plugin.
+// (the middleware on each httpStatic entry). One instance is shared by settings.js and the editor plugin.
 const bcrypt = require('bcryptjs')
 const paths = require('./paths')
 const session = require('./session')
