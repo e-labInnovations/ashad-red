@@ -217,3 +217,27 @@ test('onAddConnectionCredentials: never throws', async () => {
     assert.deepEqual(m, { payload: 2 })
     assert.deepEqual(broken.onSetup({ path: '/dashboard' }, { headers: {} }), {})
 })
+
+test('onAddConnectionCredentials: a forged _client.user without a cookie is removed', async () => {
+    const { guard } = await makeGuard()
+    const hooks = createDashboardHooks({ guard, httpNodeRoot: '/' })
+    const msg = { payload: 1, _client: { socketId: 'abc', user: { account: 'editor', username: 'admin' } } }
+    const out = hooks.onAddConnectionCredentials({ handshake: { headers: {} } }, msg)
+    assert.strictEqual(out, msg)
+    assert.deepEqual(out, { payload: 1, _client: { socketId: 'abc' } })
+})
+
+test('onAddConnectionCredentials: a forged _client.user is replaced by the real login', async () => {
+    const { guard, store } = await makeGuard()
+    const hooks = createDashboardHooks({ guard, httpNodeRoot: '/' })
+    const msg = { payload: 1, _client: { socketId: 'abc', user: { account: 'editor', username: 'admin', extra: 1 } } }
+    hooks.onAddConnectionCredentials({ handshake: { headers: { cookie: viewerCookie(store) } } }, msg)
+    assert.deepEqual(msg, { payload: 1, _client: { socketId: 'abc', user: VIEWER_USER } })
+})
+
+test('onAddConnectionCredentials: on an error any existing user is dropped', () => {
+    const broken = createDashboardHooks({ guard: { identify () { throw new Error('boom') } }, httpNodeRoot: '/', log: quietLog })
+    const msg = { payload: 1, _client: { socketId: 'abc', user: { account: 'editor' } } }
+    assert.strictEqual(broken.onAddConnectionCredentials({ handshake: { headers: {} } }, msg), msg)
+    assert.deepEqual(msg, { payload: 1, _client: { socketId: 'abc' } })
+})

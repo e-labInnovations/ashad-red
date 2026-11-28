@@ -34,14 +34,26 @@ function createDashboardHooks ({ guard, httpNodeRoot = '/', log = console }) {
         }
     }
 
+    // msg._client can come from the browser, so any user already on it is dropped and
+    // only a user from a valid login cookie is set.
+    function dropUser (msg) {
+        try {
+            if (msg._client && typeof msg._client === 'object') delete msg._client.user
+        } catch {}
+    }
+
     function onAddConnectionCredentials (conn, msg) {
         if (!msg || typeof msg !== 'object') return msg
         try {
             const user = userFrom(conn && conn.handshake && conn.handshake.headers)
-            if (!user) return msg
+            if (!user) {
+                dropUser(msg)
+                return msg
+            }
             if (msg._client && typeof msg._client === 'object') msg._client.user = user
             else msg._client = { user }
         } catch (err) {
+            dropUser(msg)
             log.error('protected-urls: dashboard client data hook failed: ' + errText(err))
         }
         return msg

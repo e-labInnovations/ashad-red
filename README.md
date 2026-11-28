@@ -154,7 +154,7 @@ export default {
 </script>
 ```
 
-In your flows, messages from dashboard widgets (a button click, for example) carry the login in `msg._client.user`. `msg._client.user.username` is the name, and `msg._client.user.account` is `editor` or `viewer`. This needs **Include client data** turned on in the dashboard's settings (it's on by default).
+In your flows, messages from dashboard widgets (a button click, for example) carry the login in `msg._client.user`. `msg._client.user.username` is the name, and `msg._client.user.account` is `editor` or `viewer`. `msg._client.user` is only there when the person is logged in, so treat a missing value as "not logged in". This needs **Include client data** turned on in the dashboard's settings (it's on by default).
 
 It shows the account used to log in: your editor username or the shared viewer name. Everyone who uses the viewer login shows up with the same name, so it can't tell students apart.
 
