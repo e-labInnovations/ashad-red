@@ -9,16 +9,25 @@ function normalizePattern (p) {
 
 function validatePatterns (list) {
     const patterns = []
+    const seen = new Set()
     const errors = []
     list.forEach((raw, index) => {
         const p = normalizePattern(raw)
+        const trimmed = String(raw).trim()
         let message = null
         if (p === '') message = 'Cannot be empty'
         else if (!p.startsWith('/')) message = 'Must start with /'
         else if (/\s/.test(p)) message = 'No spaces allowed'
-        else if (patterns.includes(p)) message = 'Already in the list'
+        else if (/[?#%]/.test(p)) message = 'Do not use ? # or %'
+        else if (p.includes('*')) message = 'Only a single * at the very end (/*) is allowed'
+        else if (p.split('/').some(seg => seg === '.' || seg === '..')) message = 'Do not use . or .. in the path'
+        else if (trimmed.includes('//')) message = 'Do not use // in the path'
+        else if (seen.has(p.toLowerCase())) message = 'Already in the list'
         if (message) errors.push({ index, message })
-        else patterns.push(p)
+        else {
+            patterns.push(p)
+            seen.add(p.toLowerCase())
+        }
     })
     return { patterns, errors }
 }
@@ -32,6 +41,7 @@ function cleanRequestPath (raw) {
     } catch (e) {
         return null
     }
+    if (s.includes('\0')) return null
     const out = []
     for (const seg of s.split('/')) {
         if (seg === '' || seg === '.') continue
@@ -41,7 +51,10 @@ function cleanRequestPath (raw) {
     return '/' + out.join('/')
 }
 
+// Case-insensitive, because Express routing is case-insensitive by default.
 function isPrefix (base, path) {
+    base = base.toLowerCase()
+    path = path.toLowerCase()
     return base === '/' || path === base || path.startsWith(base + '/')
 }
 

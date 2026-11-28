@@ -53,3 +53,32 @@ test('isAlwaysPublic', () => {
     assert.equal(isAlwaysPublic('/_auth/login', '/red'), true)
     assert.equal(isAlwaysPublic('/redirect', '/red'), false)
 })
+
+test('case-insensitive matching', () => {
+    assert.equal(matches(['/dashboard'], '/Dashboard/x'), true)
+    assert.equal(overlaps('/Dashboard/grades', '/dashboard'), true)
+    assert.equal(isAlwaysPublic('/RED/x', '/red'), true)
+    assert.equal(isAlwaysPublic('/_AUTH/login', '/red'), true)
+    assert.equal(normalizePattern('/Dash/'), '/Dash')
+    assert.equal(cleanRequestPath('/Dash'), '/Dash')
+})
+
+test('validatePatterns duplicates ignore case', () => {
+    const r = validatePatterns(['/x', '/X'])
+    assert.deepEqual(r.errors.map(e => e.index), [1])
+    assert.deepEqual(r.patterns, ['/x'])
+})
+
+test('validatePatterns rejects patterns that can never match', () => {
+    for (const bad of ['/a?b', '/a#b', '/a%20b', '/a*b', '/*/a', '/a/*/b', '/a/./b', '/a/../b', '/a//b']) {
+        const r = validatePatterns([bad])
+        assert.equal(r.errors.length, 1, bad)
+        assert.deepEqual(r.patterns, [], bad)
+    }
+    assert.deepEqual(validatePatterns(['/a/*', '/']).errors, [])
+})
+
+test('cleanRequestPath null byte and encoded slash', () => {
+    assert.equal(cleanRequestPath('/dashboard%00'), null)
+    assert.equal(cleanRequestPath('/dash%2Fboard'), '/dash/board')
+})
