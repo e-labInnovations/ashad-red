@@ -100,6 +100,8 @@ Everything is set with environment variables. Locally they're read from `.env`; 
 | `LOGIN_MAX_TOTAL_FAILS` | `50` | Failed logins from all IPs before every login is blocked |
 | `LOGIN_LOCK_MINUTES` | `15` | How far back failures count, and how long a block lasts |
 | `LOGIN_FAIL_DELAY` | `1000` | Milliseconds each failed login waits before replying |
+| `CONTEXT_STORAGE` | | `memory` or `db`: where `flow` and `global` values are kept when no store is named. The editor's **Context storage** tab overrides it. |
+| `CONTEXT_FLUSH_SECONDS` | `5` | Seconds between saves of the `db` context store. Must be 1 or more. |
 | `SECURE_LINK` | | Stored with the flows on each save |
 | `UIBROOT` | project folder | Root folder for `node-red-contrib-uibuilder` |
 
@@ -171,9 +173,38 @@ It shows the account used to log in: your editor username or the shared viewer n
 
 **If you get locked out:** after `LOGIN_MAX_FAILS` wrong passwords (5 by default), your IP is blocked for `LOGIN_LOCK_MINUTES` (15 by default). If all visitors together get `LOGIN_MAX_TOTAL_FAILS` wrong (50 by default), every protected-URL login is blocked for a while. Classmates mistyping the viewer password never lock you out of the editor; only wrong guesses with your editor username count there. Your flows keep running, and restarting the service clears all blocks.
 
+## Keeping flow and global values across restarts
+
+`flow` and `global` context is where your flows keep values between messages, with nodes like Change and Inject or `flow.set` in a function node. There are two places to keep them:
+
+- **`memory`** is fast, but everything is lost when Node-RED restarts. This is the default, so existing flows behave as before.
+- **`db`** saves values to your database, so they are still there after a restart. It needs a database (Turso or PostgreSQL). Without one, `db` acts like `memory`.
+
+**Pick per value.** Name the store in a function node, or use the store dropdown in Change and Inject nodes:
+
+```js
+flow.set('count', 5, 'db')
+flow.get('count', 'db')
+```
+
+**Pick the default.** Calls that don't name a store use the default, set in either place:
+
+1. In the editor: menu (top right) → **Settings** → **Context storage**. Choose **Memory**, **Database** or **Use the server setting**, then **Save**.
+2. With `CONTEXT_STORAGE` set to `memory` or `db` (the **Use the server setting** option follows it).
+
+A change needs a restart. On Render: Dashboard → your service → **Manual Deploy** → **Restart service**. The tab shows what is in use now.
+
+The editor's **Context** sidebar shows the chosen store's values twice, under `default` and under `memory` or `db`, because `default` points to whichever store you chose.
+
+**Limits of `db`:**
+
+- Values must be JSON-friendly (text, numbers, true/false, lists, objects). Functions and loops can't be saved.
+- Values are saved every 5 seconds (`CONTEXT_FLUSH_SECONDS` changes this). Changes in the last few seconds before a restart, or while a deploy is running, can be lost.
+- Each value can be at most 1 MB.
+
 ## Good to know
 
-- **Context isn't saved.** Values from `flow.set` and `global.set` live in memory and are lost on restart. Store anything important in a database node instead.
+- **Context is kept in memory by default,** so it is lost on restart. See [Keeping flow and global values across restarts](#keeping-flow-and-global-values-across-restarts) to save it in the database.
 - **Credentials aren't encrypted** (`credentialSecret: false`). They're stored in your database as plain text, so keep database access private.
 - **All core nodes are enabled,** including `exec`, `file` / `file in`, `watch`, `tcp` and `udp`. On Render, files you write are wiped on every restart, and TCP/UDP servers can't be reached from outside (outbound connections work). `exec` runs shell commands on the server, so always set an editor login. To turn these nodes off, uncomment `nodesExcludes` in `settings.js`.
 - **Extra nodes:** install from **Manage palette**. A Render rebuild wipes them, but Node-RED reinstalls any your flows use at the next start, which makes that start slower. Add the package to `package.json` to avoid this.
@@ -181,7 +212,7 @@ It shows the account used to log in: your editor username or the shared viewer n
 - **Login lockout:** after 5 failed logins an IP is blocked for 15 minutes. After 50 failures from any IPs, every login is blocked for up to 15 minutes, including yours; flows keep running. Restarting the service clears all blocks.
 - **CORS:** HTTP-in endpoints accept requests from any origin (`httpNodeCors`).
 - **Theme:** the editor follows the OS light/dark setting until a user picks one in *User Settings*.
-- **Restarts:** Render can still restart a free service now and then. Your data is safe in the database; only in-memory context is lost.
+- **Restarts:** Render can still restart a free service now and then. Your data is safe in the database; only in-memory context (the `memory` store) is lost.
 
 <details>
 <summary>Optional: an outside keep-alive with Google Apps Script</summary>
