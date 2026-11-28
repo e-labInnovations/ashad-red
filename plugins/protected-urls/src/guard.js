@@ -4,6 +4,7 @@
 const bcrypt = require('bcryptjs')
 const paths = require('./paths')
 const session = require('./session')
+const { createAccounts } = require('./accounts')
 const pages = require('./pages')
 const loginGuard = require('../../../loginguard')
 
@@ -35,7 +36,6 @@ function createGuard ({
     let config = null // { enabled, paths, viewer: { username, passwordHash } | null, secret }
     let dashboardBases = []
     let queue = Promise.resolve()
-    const inFlight = new Map() // ip -> credential checks still running
     const listeners = []
 
     // Turns whatever the store returned (possibly hand-edited) into a valid config.
@@ -96,56 +96,8 @@ function createGuard ({
 
     // ------------------------------------------------------------ accounts
 
-    function currentEditor () {
-        const e = editorAccount()
-        return e && typeof e.username === 'string' && e.username && typeof e.password === 'string' && e.password
-            ? e
-            : null
-    }
-
-    function fingerprintFor (account) {
-        if (account === 'editor') {
-            const e = currentEditor()
-            return e ? session.fingerprint(e.username + ':' + e.password, config.secret) : null
-        }
-        if (account === 'viewer') {
-            return config.viewer ? session.fingerprint(config.viewer.passwordHash, config.secret) : null
-        }
-        return null
-    }
-
-    function cookieValid (headers) {
-        const header = headers.cookie
-        if (typeof header !== 'string') return false
-        for (const part of header.split(';')) {
-            const eq = part.indexOf('=')
-            if (eq === -1 || part.slice(0, eq).trim() !== session.COOKIE_NAME) continue
-            const payload = session.verify(part.slice(eq + 1).trim(), config.secret, now())
-            if (!payload) continue
-            const fp = fingerprintFor(payload.account)
-            if (fp && loginGuard.safeEqual(fp, payload.fp)) return true
-        }
-        return false
-    }
-
-    // Returns { account, editorUser }: account is 'editor' / 'viewer' if the credentials
-    // match, else null. editorUser says the username was the editor's (a failure then
-    // counts toward the global lock). When the viewer has the editor's username, either
-    // password is accepted.
-    async function checkCredentials (username, password) {
-        const e = currentEditor()
-        let editorUser = false
-        if (e) {
-            editorUser = loginGuard.safeEqual(username, e.username)
-            const passOk = loginGuard.safeEqual(password, e.password)
-            if (editorUser && passOk) return { account: 'editor', editorUser }
-        }
-        const v = config.viewer
-        if (v && loginGuard.safeEqual(username, v.username) && await bcrypt.compare(password, v.passwordHash)) {
-            return { account: 'viewer', editorUser }
-        }
-        return { account: null, editorUser }
-    }
+    const accounts = createAccounts({ editorAccount, getConfig: () => config, limiter, now })
+    const { currentEditor } = accounts
 
     function parseBasic (header) {
         const m = /^Basic\s+(\S+)\s*$/i.exec(header)
@@ -166,30 +118,17 @@ function createGuard ({
         if (paths.isAlwaysPublic(path, adminRoot)) return { result: 'public' }
         if (!config || !config.secret) return { result: 'unready' }
         if (!config.enabled || !paths.matches(config.paths, path)) return { result: 'public' }
-        if (cookieValid(headers)) return { result: 'ok' }
+        if (accounts.cookieValid(headers)) return { result: 'ok' }
 
         const auth = headers.authorization
         if (typeof auth !== 'string' || !auth) return { result: 'no-auth' }
         return checkBasic(auth, ip)
     }
 
-    // Attempts still running count as failures in the limit, so a burst of parallel
-    // guesses can't all get through before the first one is recorded.
     async function checkBasic (auth, ip) {
-        const pending = inFlight.get(ip) || 0
-        const status = limiter.check(ip, now(), pending)
-        if (status.blocked) return { result: 'blocked', retryAfter: status.retryAfter }
-        inFlight.set(ip, pending + 1)
-        try {
-            const creds = parseBasic(auth)
-            const check = creds ? await checkCredentials(creds.username, creds.password) : { account: null, editorUser: false }
-            if (check.account) return { result: 'ok' }
-            limiter.fail(ip, { global: check.editorUser }, now())
-        } finally {
-            const left = inFlight.get(ip) - 1
-            if (left > 0) inFlight.set(ip, left)
-            else inFlight.delete(ip)
-        }
+        const a = await accounts.attempt(ip, parseBasic(auth))
+        if (a.blocked) return { result: 'blocked', retryAfter: a.retryAfter }
+        if (a.account) return { result: 'ok' }
         if (failDelayMs > 0) await sleep(failDelayMs)
         return { result: 'bad-credentials' }
     }
