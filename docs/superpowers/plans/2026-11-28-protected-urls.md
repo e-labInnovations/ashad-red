@@ -4,7 +4,7 @@
 
 **Goal:** Let a student protect chosen URLs (dashboard, `http in`, `websocket in`) behind a login page, managed from a "Protected URLs" tab in the Node-RED editor's User Settings.
 
-**Architecture:** One guard module (shared instance) holds the rules in memory and exposes an Express middleware (`settings.httpNodeAuth`, `settings.httpStaticMiddleware`), a socket.io middleware (`settings.dashboard.ioMiddleware`) and a ws `verifyClient` (`settings.webSocketNodeVerifyClient`). A local Node-RED plugin package adds the editor tab and admin API that read and save the rules through the guard. Rules persist in a new `protection` column of `eConfigs`, or in a gitignored file without a DB.
+**Architecture:** One guard module (shared instance) holds the rules in memory and exposes an Express middleware (`settings.httpNodeAuth`, plus `middleware` on each `httpStatic` entry, since Node-RED 5.0.9 has no `httpStaticMiddleware` setting), a socket.io middleware (`settings.dashboard.ioMiddleware`) and a ws `verifyClient` (`settings.webSocketNodeVerifyClient`). A local Node-RED plugin package adds the editor tab and admin API that read and save the rules through the guard. Rules persist in a new `protection` column of `eConfigs`, or in a gitignored file without a DB.
 
 **Tech Stack:** Node.js ≥ 22.9, Node-RED 5.0.9, `node:test`, `bcryptjs` 3.0.3, jQuery (editor side), `@flowfuse/node-red-dashboard` 1.37.x (optional, not a dependency).
 
@@ -247,7 +247,7 @@ assert.equal(isAlwaysPublic('/redirect', '/red'), false)
 **Interfaces:**
 - Consumes: everything above.
 - Produces:
-  - `index.js`: `apply(settings, { db, userDir }) -> Guard` sets `settings.httpNodeAuth = guard.httpMiddleware`, `settings.httpStaticMiddleware = guard.staticMiddleware`, `settings.dashboard = Object.assign({}, settings.dashboard, { ioMiddleware: guard.ioMiddleware })`, `settings.webSocketNodeVerifyClient = guard.verifyClient`, then starts `guard.load()`; `getGuard() -> Guard` (throws a clear error if `apply` was never called).
+  - `index.js`: `apply(settings, { db, userDir }) -> Guard` sets `settings.httpNodeAuth = guard.httpMiddleware`, each `settings.httpStatic[i].middleware = guard.staticMiddleware` (Node-RED 5.0.9 has no `httpStaticMiddleware` setting; `red.js` applies `httpStatic[i].middleware`), `settings.dashboard = Object.assign({}, settings.dashboard, { ioMiddleware: guard.ioMiddleware })`, `settings.webSocketNodeVerifyClient = guard.verifyClient`, then starts `guard.load()`; `getGuard() -> Guard` (throws a clear error if `apply` was never called).
   - `protected-urls.js`: `module.exports = function (RED) { ... }` registering plugin `protected-urls`, routes `GET`/`PUT` `/protected-urls/config` on `RED.httpAdmin` with `RED.auth.needsPermission('settings.write')`; `PUT` returns `400 { errors }` or `200 getPublicConfig()`; on `RED.events` `flows:started` → `guard.setDashboardBases(config.flows.filter(n => n.type === 'ui-base').map(n => n.path || '/dashboard'))`.
   - `settings.js`: `require('./plugins/protected-urls/src').apply(settings, { db, userDir: settings.userDir })`. Must run before `module.exports` is read by Node-RED; `appName` must already be set.
 

@@ -53,7 +53,8 @@ vars and no editing of `settings.js`. The target user has never written Express 
   for every node route, including dashboard routes and `http in`. It is set once at startup, so it
   must read the current rules from memory on each request.
 - `httpStatic` routes (`public/`) are mounted after the node routes and are not covered by
-  `httpNodeAuth`. `settings.httpStaticMiddleware` can cover them if needed.
+  `httpNodeAuth`. Node-RED 5.0.9 has no `httpStaticMiddleware` setting. The guard is attached as `middleware`
+  on each `httpStatic` entry instead (`red.js` applies `httpStatic[i].middleware`).
 - **The dashboard's socket.io server is attached straight to the HTTP server, not to Express.**
   Express middleware never sees it. Dashboard 1.37.0 (`nodes/config/ui_base.js`) reads
   `settings.dashboard.ioMiddleware`. If it is set, it **replaces** the dashboard's default socket
@@ -130,7 +131,7 @@ both sides shares one instance. Verify this in a test.
   `/dashboards`.
 - A trailing `/*` means the same as no wildcard (`/someotherurls/*` = `/someotherurls`), kept
   because beginners will type it.
-- Matching is case-sensitive, like Express routes. Trailing slashes are ignored. Query strings
+- Matching is case-insensitive, like Express routes (which ignore case by default). URLs with `.`/`..` segments or encoded `/` `\` get `400` while protection is on. Trailing slashes are ignored. Query strings
   are ignored.
 - `/` alone means "protect everything under httpNodeRoot". Allowed, with a warning in the panel.
 - The editor root (`/red`) and the login routes are never protected, even if a pattern matches,
@@ -266,7 +267,7 @@ Logged-in visitors see a "Log out" link at /_auth/logout
   Do not rely on transitive deps. `bcryptjs` likewise should be a direct dependency.
 - Exact login page markup and copy, within "small, friendly, matches the project look".
 - How `loginguard.js` is refactored to share counting between the editor and the new form.
-- Whether `httpStaticMiddleware` should also run the guard so files in `public/` can be
+- Whether the guard should also run on the `httpStatic` entry so files in `public/` can be
   protected. Suggested yes, it is cheap.
 
 ## Testing expectations
@@ -286,3 +287,12 @@ Logged-in visitors see a "Log out" link at /_auth/logout
 - Plugin and `settings.js` share one guard module instance (save via admin API → middleware
   sees the new rules).
 - README section for students: where the tab is, what each field means, how to log out.
+
+## Changes during implementation
+
+- Node-RED 5.0.9 has no `settings.httpStaticMiddleware`. The guard is attached as `middleware` on each `httpStatic` entry.
+- Path matching is case-insensitive (Express routes are case-insensitive by default), not case-sensitive.
+- URLs containing `.`/`..` segments or encoded `/` `\` get `400` while protection is on.
+- The login redirect `next` value is relative to the mount (`httpNodeRoot`).
+- Failed Basic headers that use the editor username count toward the global lock.
+- The dashboard socket base is pinned to the known dashboard bases; unknown socket.io paths need a login while protection is on.
