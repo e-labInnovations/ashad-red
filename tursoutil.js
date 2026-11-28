@@ -71,8 +71,10 @@ const createTable = async () => {
   ))
   // Added after the first release; add it to tables created before then
   const cols = await withRetry(() => client.execute('PRAGMA table_info("eConfigs")'))
-  if (!cols.rows.some((r) => r.name === 'sessions')) {
-    await withRetry(() => client.execute('ALTER TABLE "eConfigs" ADD COLUMN sessions TEXT'))
+  for (const col of ['sessions', 'protection']) {
+    if (!cols.rows.some((r) => r.name === col)) {
+      await withRetry(() => client.execute(`ALTER TABLE "eConfigs" ADD COLUMN ${col} TEXT`))
+    }
   }
 }
 
@@ -109,7 +111,7 @@ const loadConfig = async (appname) => {
   return null
 }
 
-const CONFIG_COLUMNS = ['flows', 'credentials', 'packages', 'settings', 'secureLink', 'sessions']
+const CONFIG_COLUMNS = ['flows', 'credentials', 'packages', 'settings', 'secureLink', 'sessions', 'protection']
 
 const saveConfig = async (appname, params) => {
   // Write only the columns being saved, so concurrent saves of different

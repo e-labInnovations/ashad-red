@@ -48,6 +48,7 @@ const createTable = async () => {
       data text
     );
     ALTER TABLE "eConfigs" ADD COLUMN IF NOT EXISTS sessions text;
+    ALTER TABLE "eConfigs" ADD COLUMN IF NOT EXISTS protection text;
   `
   await doSQL(query, null)
 }
@@ -80,7 +81,7 @@ const loadConfig = async (appname) => {
   return null
 }
 
-const CONFIG_COLUMNS = ['flows', 'credentials', 'packages', 'settings', 'secureLink', 'sessions']
+const CONFIG_COLUMNS = ['flows', 'credentials', 'packages', 'settings', 'secureLink', 'sessions', 'protection']
 
 const saveConfig = async (appname, params) => {
   // Write only the columns being saved, so concurrent saves of different
