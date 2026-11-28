@@ -93,7 +93,7 @@ Everything is set with environment variables. Locally they're read from `.env`; 
 | `APP_NAME` | `ashad-nodered` | Key for this instance's data. Use different values to run several instances on one database. |
 | `PORT` | `1880` | HTTP port. Render sets this for you. |
 | `KEEP_ALIVE` | on | Set to `false` to turn off the keep-alive ping |
-| `KEEP_ALIVE_URL` | `RENDER_EXTERNAL_URL` | URL to ping. Set it to enable keep-alive on hosts other than Render. |
+| `KEEP_ALIVE_URL` | `RENDER_EXTERNAL_URL` + `/_auth/health` | URL to ping, used exactly as given. Set it to enable keep-alive on hosts other than Render. |
 | `KEEP_ALIVE_INTERVAL` | `10` | Minutes between pings |
 | `LOGIN_GUARD` | on | Set to `false` to turn off login rate limiting |
 | `LOGIN_MAX_FAILS` | `5` | Failed logins from one IP before it's blocked |
@@ -114,6 +114,10 @@ You can ask visitors for a login before they open a dashboard page or an HTTP en
 2. Tick **Ask for a login on these URLs**.
 3. Click **add URL** and type a path, such as `/dashboard` or `/api/*`. `/dashboard` also covers `/dashboard/page1` and everything under it. Letter case doesn't matter.
 4. Click **Save**. It works straight away, with no restart.
+
+**Protecting `/`** asks for a login on every page, including your home page. Render's health check uses `/_auth/health`, which never asks for a login, so the app keeps running. If you created your service before this was added, open it in the Render dashboard → **Settings** → **Health Check Path** and set it to `/_auth/health`.
+
+The editor (`/red`) and the login pages (`/_auth/...`) can't be protected here; the editor has its own login.
 
 **One live connection:** a dashboard sends its live data over a single shared connection. If you protect one page, such as `/dashboard/page1`, the live data for the whole dashboard needs a login. The panel reminds you when this applies.
 
@@ -154,14 +158,18 @@ export default {
 </script>
 ```
 
-In your flows, messages from dashboard widgets (a button click, for example) carry the login in `msg._client.user`. `msg._client.user.username` is the name, and `msg._client.user.account` is `editor` or `viewer`. `msg._client.user` is only there when the person is logged in, so treat a missing value as "not logged in". This needs **Include client data** turned on in the dashboard's settings (it's on by default).
+In your flows, messages from dashboard widgets (a button click, for example) carry the login in `msg._client.user`. `msg._client.user.username` is the name, and `msg._client.user.account` is `editor` or `viewer`. `msg._client.user` is only there when the person is logged in, so treat a missing value as "not logged in".
+
+`msg._client.user` only works when **Include client data** is turned on in the dashboard's settings (it's on by default). If it's off, don't rely on `msg._client.user`.
 
 It shows the account used to log in: your editor username or the shared viewer name. Everyone who uses the viewer login shows up with the same name, so it can't tell students apart.
 
 > [!WARNING]
 > If `NODE_RED_USERNAME` and `NODE_RED_PASSWORD` aren't set, your editor is public and anyone can change these settings. Set both in Render's **Environment** tab first.
 
-**If you get locked out:** too many wrong passwords block your IP for `LOGIN_LOCK_MINUTES` (15 by default). Wait it out. Your flows keep running.
+**Pages that are already open** (a dashboard, a websocket) keep working after you log out or change these settings, until they reconnect, for example when the page is reloaded. One exception: removing the viewer login or changing its password disconnects dashboards that are open with it.
+
+**If you get locked out:** after `LOGIN_MAX_FAILS` wrong passwords (5 by default), your IP is blocked for `LOGIN_LOCK_MINUTES` (15 by default). If all visitors together get `LOGIN_MAX_TOTAL_FAILS` wrong (50 by default), every protected-URL login is blocked for a while. Classmates mistyping the viewer password never lock you out of the editor; only wrong guesses with your editor username count there. Your flows keep running, and restarting the service clears all blocks.
 
 ## Good to know
 
@@ -191,7 +199,7 @@ The built-in ping can't wake the app if it has stopped for another reason. For a
 ```
 settings.js ─┬─ db.js ── picks tursoutil.js, pgutil.js, or none (local files)
              ├─ dbstorage.js ── Node-RED storage API → selected database
-             ├─ keepalive.js ── pings RENDER_EXTERNAL_URL every 10 min
+             ├─ keepalive.js ── pings RENDER_EXTERNAL_URL/_auth/health every 10 min
              ├─ loginguard.js ── rate-limits failed editor logins
              └─ editor/default-theme.js ── editor theme defaults to System
 public/ ── home page at /        editor at /red

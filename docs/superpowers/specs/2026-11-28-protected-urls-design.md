@@ -250,8 +250,8 @@ Logged-in visitors see a "Log out" link at /_auth/logout
 ### Failure behaviour
 
 - Fail closed while the config is unknown: until `load()` has succeeded, every node route
-  (and socket) answers `503`, except static files in `public/`, because Render's
-  `healthCheckPath: /` is served from there and must keep passing during a slow DB start. The
+  (and socket) answers `503`, except static files in `public/` (the home page keeps loading
+  during a slow DB start) and `/_auth/health`, Render's health check path (see R23). The
   `503` with a short "starting up" page, never public content. A failed load is logged
   and retried with backoff. (Node-RED's own flows load from the same DB, so a DB outage already
   stops flows from serving; this only makes sure protected pages can't leak in that window.)
@@ -296,3 +296,6 @@ Logged-in visitors see a "Log out" link at /_auth/logout
 - The login redirect `next` value is relative to the mount (`httpNodeRoot`).
 - Failed Basic headers that use the editor username count toward the global lock.
 - The dashboard socket base is pinned to the known dashboard bases; unknown socket.io paths need a login while protection is on.
+- R23: `GET`/`HEAD /_auth/health` always answers `200 ok` (even before load, protection off, or `/` protected); `render.yaml` health check and the Render keep-alive ping use it, and the panel warns under a `/` or `/*` row.
+- R24: `clientIp` uses `True-Client-IP`, then `CF-Connecting-IP`, then the right-most `X-Forwarded-For` entry on Render (`RENDER` set), else the right-most `X-Forwarded-For` entry or the socket address; the first entry is client-controlled.
+- R25: Protected-URL logins have their own limiter (same env settings); only editor-username failures also count on (and are refused by) the editor's limiter, so viewer typos never lock out the editor.
