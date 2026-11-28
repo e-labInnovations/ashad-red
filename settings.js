@@ -592,6 +592,11 @@ if (process.env.NODE_RED_USERNAME && process.env.NODE_RED_PASSWORD) {
 
 settings.appName = process.env.APP_NAME || 'ashad-nodered';
 
+// Protected URLs: login for chosen node routes, dashboards, websockets and static files.
+// Sets httpNodeAuth, httpStatic middleware, dashboard.ioMiddleware and
+// webSocketNodeVerifyClient. Settings are edited in the editor (User Settings > Protected URLs).
+require('./plugins/protected-urls/src').apply(settings, { db, userDir: settings.userDir });
+
 if (db) {
     console.log('Using ' + db.kind + ' storage');
     settings.storageModule = require("./dbstorage");
