@@ -12,8 +12,9 @@ function get (name) {
     return stores.get(name)
 }
 
-function setDefaultInfo ({ active, source }) {
-    defaultInfo = { active, source }
+// choiceError: why the saved editor choice could not be read (null when it was read).
+function setDefaultInfo ({ active, source, choiceError = null }) {
+    defaultInfo = { active, source, choiceError }
 }
 
 function getDefaultInfo () {

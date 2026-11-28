@@ -320,16 +320,10 @@ var settings = module.exports = {
     },
 
     /** Context Storage
-     * The following property can be used to enable context storage. The configuration
-     * provided here will enable file-based context that flushes to disk every 30 seconds.
-     * Refer to the documentation for further options: https://nodered.org/docs/api/context/
+     * Set below, after appName: the `memory`, `db` and `default` stores from
+     * plugins/context-storage. See "Keeping flow and global values across restarts"
+     * in README.md.
      */
-    contextStorage: {
-       default: {
-        //    module:"localfilesystem"
-        module:"memory",
-       },
-    },
 
     /** `global.keys()` returns a list of all properties set in global context.
      * This allows them to be displayed in the Context Sidebar within the editor.
@@ -591,6 +585,11 @@ if (process.env.NODE_RED_USERNAME && process.env.NODE_RED_PASSWORD) {
 }
 
 settings.appName = process.env.APP_NAME || 'ashad-nodered';
+
+// Context stores: `memory`, `db` (saved in the database) and `default` (whichever of the
+// two is picked in the editor (User Settings > Context storage), else CONTEXT_STORAGE,
+// else memory). See "Keeping flow and global values across restarts" in README.md.
+settings.contextStorage = require('./plugins/context-storage/src').contextStorage(settings, { db, userDir: settings.userDir });
 
 // Protected URLs: login for chosen node routes, dashboards, websockets and static files.
 // Sets httpNodeAuth, httpStatic middleware, dashboard.ioMiddleware and
