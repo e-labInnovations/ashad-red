@@ -30,13 +30,17 @@ const createLimiter = ({ maxFails, maxTotalFails, lockMs }) => {
   const retryAfter = (times, now) => Math.max(1, Math.ceil((times[0] + lockMs - now) / 1000))
 
   return {
-    check (ip, now = Date.now()) {
+    maxFails,
+
+    // pending: attempts from this IP still being checked, counted as if they had failed
+    check (ip, now = Date.now(), pending = 0) {
       const ipFails = recent(fails.get(ip) || [], now)
       allFails = recent(allFails, now)
-      const blocked = ipFails.length >= maxFails ? ipFails
-        : allFails.length >= maxTotalFails ? allFails : null
-      return blocked
-        ? { blocked: true, retryAfter: retryAfter(blocked, now) }
+      if (ipFails.length + pending >= maxFails) {
+        return { blocked: true, retryAfter: ipFails.length ? retryAfter(ipFails, now) : Math.ceil(lockMs / 1000) }
+      }
+      return allFails.length >= maxTotalFails
+        ? { blocked: true, retryAfter: retryAfter(allFails, now) }
         : { blocked: false, retryAfter: 0 }
     },
 

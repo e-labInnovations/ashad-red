@@ -31,10 +31,16 @@ test('matches', () => {
 
 test('cleanRequestPath', () => {
     assert.equal(cleanRequestPath('/%64ashboard'), '/dashboard')
-    assert.equal(cleanRequestPath('//dashboard/./x'), '/dashboard/x')
-    assert.equal(cleanRequestPath('/dashboard/../open'), '/open')
+    assert.equal(cleanRequestPath('//dashboard//x'), '/dashboard/x')
+    assert.equal(cleanRequestPath('//dashboard/./x'), null)
+    assert.equal(cleanRequestPath('/dashboard/../open'), null)
     assert.equal(cleanRequestPath('/%E0%A4%A'), null)
-    assert.equal(cleanRequestPath('/../x'), '/x')
+    assert.equal(cleanRequestPath('/../x'), null)
+    assert.equal(cleanRequestPath('/dashboard/..'), null)
+    assert.equal(cleanRequestPath('/dashboard/%2e%2e/red'), null)
+    assert.equal(cleanRequestPath('/dashboard/.'), null)
+    assert.equal(cleanRequestPath('/dashboard/..x/y.'), '/dashboard/..x/y.')
+    assert.equal(cleanRequestPath('/x?a=/../b'), '/x')
     assert.equal(cleanRequestPath('/dashboard?a=1'), '/dashboard')
     assert.equal(cleanRequestPath('/dashboard/'), '/dashboard')
     assert.equal(cleanRequestPath(''), '/')
@@ -80,5 +86,8 @@ test('validatePatterns rejects patterns that can never match', () => {
 
 test('cleanRequestPath null byte and encoded slash', () => {
     assert.equal(cleanRequestPath('/dashboard%00'), null)
-    assert.equal(cleanRequestPath('/dash%2Fboard'), '/dash/board')
+    assert.equal(cleanRequestPath('/dash%2Fboard'), null)
+    assert.equal(cleanRequestPath('/dash%2fboard'), null)
+    assert.equal(cleanRequestPath('/dash%5Cboard'), null)
+    assert.equal(cleanRequestPath('/dash%5cboard'), null)
 })

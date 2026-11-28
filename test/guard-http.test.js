@@ -225,9 +225,12 @@ test('/red/... and /_auth/... are never redirected or challenged', async () => {
 
 test('encoded and odd spellings are matched after cleaning; malformed escape → 400', async () => {
     const { guard } = await protectedGuard()
-    for (const path of ['/%64ashboard', '//dashboard', '/x/../dashboard', '/dashboard/./x', '/DashBoard']) {
+    for (const path of ['/%64ashboard', '//dashboard', '/dashboard//x', '/DashBoard']) {
         const r = await run(guard.httpMiddleware, { path, headers: page })
         assert.equal(r.status, 302, path)
+    }
+    for (const path of ['/x/../dashboard', '/dashboard/./x']) {
+        assert.equal((await run(guard.httpMiddleware, { path, headers: page })).status, 400, path)
     }
     const bad = await run(guard.httpMiddleware, { path: '/%E0%A4%A', headers: page })
     assert.equal(bad.status, 400)
@@ -237,7 +240,7 @@ test('encoded and odd spellings are matched after cleaning; malformed escape →
 
 // ---------------------------------------------------------------- Basic auth
 
-test('valid Basic for editor or viewer → next(); wrong → 401 and counts per-IP only', async () => {
+test('valid Basic for editor or viewer → next(); wrong → 401 and counts per-IP for a non-editor username', async () => {
     const { guard, limiter } = await protectedGuard()
     const req = auth => ({ path: '/dashboard', headers: { Authorization: auth, 'Content-Type': 'application/json' } })
     assert.equal((await run(guard.httpMiddleware, req(basic('admin', 'editor-pass')))).next, true)
@@ -255,7 +258,7 @@ test('valid Basic for editor or viewer → next(); wrong → 401 and counts per-
         succeed () {}
     }
     const g2 = (await protectedGuard({ limiter: spy })).guard
-    await run(g2.httpMiddleware, req(basic('admin', 'nope')))
+    await run(g2.httpMiddleware, req(basic('class', 'nope')))
     assert.deepEqual(calls, [['10.0.0.1', { global: false }]])
 })
 
@@ -371,13 +374,24 @@ test('editor cookie stops working when editor env vars are unset', async () => {
 
 test('checkRequest returns public / ok / denied', async () => {
     const { guard } = await protectedGuard()
-    assert.equal(await guard.checkRequest({ path: '/open', headers: {} }), 'public')
-    assert.equal(await guard.checkRequest({ path: '/red/x', headers: {} }), 'public')
-    assert.equal(await guard.checkRequest({ path: '/dashboard/socket.io', headers: {} }), 'denied')
-    assert.equal(await guard.checkRequest({ path: '/dashboard', headers: { authorization: basic('admin', 'editor-pass') } }), 'ok')
-    assert.equal(await guard.checkRequest({ path: '/%E0%A4%A', headers: {} }), 'denied')
+    const ip = '10.0.0.9'
+    assert.equal(await guard.checkRequest({ path: '/open', headers: {} }, ip), 'public')
+    assert.equal(await guard.checkRequest({ path: '/red/x', headers: {} }, ip), 'public')
+    assert.equal(await guard.checkRequest({ path: '/dashboard/socket.io', headers: {} }, ip), 'denied')
+    assert.equal(await guard.checkRequest({ path: '/dashboard', headers: { authorization: basic('admin', 'editor-pass') } }, ip), 'ok')
+    assert.equal(await guard.checkRequest({ path: '/%E0%A4%A', headers: {} }, ip), 'denied')
     const notReady = makeGuard().guard
-    assert.equal(await notReady.checkRequest({ path: '/open', headers: {} }), 'denied')
+    assert.equal(await notReady.checkRequest({ path: '/open', headers: {} }, ip), 'denied')
+})
+
+test('checkRequest requires an ip and counts failures against it', async () => {
+    const { guard, limiter } = await protectedGuard()
+    for (const ip of [undefined, '', null, 5]) {
+        assert.throws(() => guard.checkRequest({ path: '/dashboard', headers: {} }, ip), TypeError)
+    }
+    const bad = { path: '/dashboard', headers: { authorization: basic('class', 'nope') } }
+    for (let i = 0; i < 3; i++) assert.equal(await guard.checkRequest(bad, '10.9.9.9'), 'denied')
+    assert.equal(limiter.check('10.9.9.9', T0).blocked, true)
 })
 
 // ---------------------------------------------------------------- update / config
@@ -544,4 +558,85 @@ test('an exception thrown by next() is logged, not an unhandled rejection', asyn
     })
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(thrown, 1)
+})
+
+// ---------------------------------------------------------------- fix round 1
+
+test('Express-unsafe spellings (dot segments, encoded slashes) → 400, never next()', async () => {
+    const { guard } = await protectedGuard({ paths: ['/dashboard', '/api'] })
+    for (const path of ['/dashboard/../red', '/dashboard/..%2F..%2Fred', '/api/..%2F_auth', '/api/..', '/api/%5c..']) {
+        for (const headers of [page, { Authorization: basic('admin', 'editor-pass') }, {}]) {
+            for (const mw of [guard.httpMiddleware, guard.staticMiddleware]) {
+                const r = await run(mw, { path, headers })
+                assert.equal(r.next, false, path)
+                assert.equal(r.status, 400, path)
+            }
+        }
+    }
+})
+
+test('parallel wrong passwords from one IP: at most maxFails reach bcrypt, the rest 429', async () => {
+    const { guard, limiter } = await protectedGuard({ editor: null })
+    const original = bcrypt.compare
+    let compares = 0
+    bcrypt.compare = async (...args) => {
+        compares++
+        await new Promise(resolve => setTimeout(resolve, 5))
+        return original(...args)
+    }
+    try {
+        const req = { path: '/dashboard', headers: { Authorization: basic('class', 'wrong-pass') }, ip: '10.5.5.5' }
+        const results = await Promise.all(Array.from({ length: 20 }, () => run(guard.httpMiddleware, req)))
+        const statuses = results.map(r => r.status)
+        assert.ok(compares <= 3, `compares: ${compares}`)
+        assert.equal(statuses.filter(s => s === 401).length, compares)
+        assert.equal(statuses.filter(s => s === 429).length, 20 - compares)
+        for (const r of results.filter(r => r.status === 429)) assert.ok(Number(r.headers['retry-after']) >= 1)
+    } finally {
+        bcrypt.compare = original
+    }
+    // in-flight count returns to zero: a fresh IP is not affected, and the guard still works
+    const ok = await run(guard.httpMiddleware, { path: '/dashboard', headers: { Authorization: basic('class', 'viewer-pass') }, ip: '10.5.5.6' })
+    assert.equal(ok.next, true)
+    assert.equal(limiter.check('10.5.5.6', T0).blocked, false)
+})
+
+test('limiter.check pending argument; editor login behaviour unchanged without it', () => {
+    const l = createLimiter({ maxFails: 3, maxTotalFails: 100, lockMs: 60_000 })
+    assert.equal(l.maxFails, 3)
+    assert.equal(l.check('a', T0).blocked, false)
+    assert.deepEqual(l.check('a', T0, 3), { blocked: true, retryAfter: 60 })
+    l.fail('a', {}, T0)
+    assert.equal(l.check('a', T0, 1).blocked, false)
+    assert.equal(l.check('a', T0, 2).blocked, true)
+    assert.equal(l.check('a', T0).blocked, false)
+})
+
+test('failed Basic with the editor username counts globally; other usernames per-IP only', async () => {
+    const calls = []
+    const spy = {
+        check: () => ({ blocked: false, retryAfter: 0 }),
+        fail: (ip, o) => calls.push(o),
+        succeed () {}
+    }
+    const { guard } = await protectedGuard({ limiter: spy, viewer: { username: 'class', password: 'viewer-pass' } })
+    const go = (user, pass) => run(guard.httpMiddleware, { path: '/dashboard', headers: { Authorization: basic(user, pass) } })
+    assert.equal((await go('admin', 'wrong')).status, 401)
+    assert.equal((await go('class', 'wrong')).status, 401)
+    assert.equal((await go('someone', 'wrong')).status, 401)
+    assert.deepEqual(calls, [{ global: true }, { global: false }, { global: false }])
+
+    // viewer sharing the editor username: a failure still counts globally
+    calls.length = 0
+    const shared = (await protectedGuard({ limiter: spy, viewer: { username: 'admin', password: 'viewer-pass' } })).guard
+    await run(shared.httpMiddleware, { path: '/dashboard', headers: { Authorization: basic('admin', 'neither') } })
+    assert.deepEqual(calls, [{ global: true }])
+
+    // the global counter really locks after maxTotalFails editor-username failures from many IPs
+    const limiter = createLimiter({ maxFails: 3, maxTotalFails: 4, lockMs: 60_000 })
+    const g = (await protectedGuard({ limiter })).guard
+    for (let i = 0; i < 4; i++) {
+        await run(g.httpMiddleware, { path: '/dashboard', headers: { Authorization: basic('admin', 'x') }, ip: '10.7.0.' + i })
+    }
+    assert.equal(limiter.check('10.7.1.1', T0).blocked, true)
 })

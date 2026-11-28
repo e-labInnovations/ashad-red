@@ -36,6 +36,9 @@ function cleanRequestPath (raw) {
     let s = String(raw)
     const q = s.search(/[?#]/)
     if (q !== -1) s = s.slice(0, q)
+    // Express routes the raw path: it neither resolves dot segments nor treats an
+    // encoded slash as a separator, so such paths can't be judged safely. Refuse them.
+    if (/%(2f|5c)/i.test(s)) return null
     try {
         s = decodeURIComponent(s)
     } catch (e) {
@@ -44,9 +47,8 @@ function cleanRequestPath (raw) {
     if (s.includes('\0')) return null
     const out = []
     for (const seg of s.split('/')) {
-        if (seg === '' || seg === '.') continue
-        if (seg === '..') out.pop()
-        else out.push(seg)
+        if (seg === '.' || seg === '..') return null
+        if (seg !== '') out.push(seg)
     }
     return '/' + out.join('/')
 }

@@ -35,6 +35,7 @@ function createGuard ({
     let config = null // { enabled, paths, viewer: { username, passwordHash } | null, secret }
     let dashboardBases = []
     let queue = Promise.resolve()
+    const inFlight = new Map() // ip -> credential checks still running
     const listeners = []
 
     // Turns whatever the store returned (possibly hand-edited) into a valid config.
@@ -127,20 +128,23 @@ function createGuard ({
         return false
     }
 
-    // Returns the account name if the credentials match, else null.
-    // When the viewer has the editor's username, either password is accepted.
+    // Returns { account, editorUser }: account is 'editor' / 'viewer' if the credentials
+    // match, else null. editorUser says the username was the editor's (a failure then
+    // counts toward the global lock). When the viewer has the editor's username, either
+    // password is accepted.
     async function checkCredentials (username, password) {
         const e = currentEditor()
+        let editorUser = false
         if (e) {
-            const userOk = loginGuard.safeEqual(username, e.username)
+            editorUser = loginGuard.safeEqual(username, e.username)
             const passOk = loginGuard.safeEqual(password, e.password)
-            if (userOk && passOk) return 'editor'
+            if (editorUser && passOk) return { account: 'editor', editorUser }
         }
         const v = config.viewer
         if (v && loginGuard.safeEqual(username, v.username) && await bcrypt.compare(password, v.passwordHash)) {
-            return 'viewer'
+            return { account: 'viewer', editorUser }
         }
-        return null
+        return { account: null, editorUser }
     }
 
     function parseBasic (header) {
@@ -166,21 +170,36 @@ function createGuard ({
 
         const auth = headers.authorization
         if (typeof auth !== 'string' || !auth) return { result: 'no-auth' }
-        if (ip !== undefined) {
-            const status = limiter.check(ip, now())
-            if (status.blocked) return { result: 'blocked', retryAfter: status.retryAfter }
+        return checkBasic(auth, ip)
+    }
+
+    // Attempts still running count as failures in the limit, so a burst of parallel
+    // guesses can't all get through before the first one is recorded.
+    async function checkBasic (auth, ip) {
+        const pending = inFlight.get(ip) || 0
+        const status = limiter.check(ip, now(), pending)
+        if (status.blocked) return { result: 'blocked', retryAfter: status.retryAfter }
+        inFlight.set(ip, pending + 1)
+        try {
+            const creds = parseBasic(auth)
+            const check = creds ? await checkCredentials(creds.username, creds.password) : { account: null, editorUser: false }
+            if (check.account) return { result: 'ok' }
+            limiter.fail(ip, { global: check.editorUser }, now())
+        } finally {
+            const left = inFlight.get(ip) - 1
+            if (left > 0) inFlight.set(ip, left)
+            else inFlight.delete(ip)
         }
-        const creds = parseBasic(auth)
-        if (creds && await checkCredentials(creds.username, creds.password)) return { result: 'ok' }
-        if (ip !== undefined) limiter.fail(ip, { global: false }, now())
         if (failDelayMs > 0) await sleep(failDelayMs)
         return { result: 'bad-credentials' }
     }
 
     // Shared by the HTTP, socket.io and ws checks. Resolves to 'public' | 'ok' | 'denied'.
-    async function checkRequest ({ path, headers, ip }) {
-        const { result } = await evaluate(path, headers || {}, ip)
-        return result === 'public' || result === 'ok' ? result : 'denied'
+    // Throws synchronously if ip is missing.
+    function checkRequest ({ path, headers }, ip) {
+        if (typeof ip !== 'string' || !ip) throw new TypeError('protected-urls: checkRequest needs the client ip')
+        return evaluate(path, headers || {}, ip)
+            .then(({ result }) => (result === 'public' || result === 'ok' ? result : 'denied'))
     }
 
     // ------------------------------------------------------------ HTTP replies
