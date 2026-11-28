@@ -177,7 +177,9 @@ function createGuard ({
         if (!config || !config.secret) return replyStarting(res)
         return login.handle(req, res, path).catch(err => {
             log.error('protected-urls: login route failed: ' + (err && err.stack ? err.stack : err))
-            if (!res.headersSent) reply(res, 500, text, 'Internal error')
+            if (res.headersSent) return
+            if (typeof res.removeHeader === 'function') res.removeHeader('Set-Cookie')
+            reply(res, 500, text, 'Internal error')
         })
     }
 

@@ -1,6 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { Readable } = require('node:stream')
+const http = require('node:http')
 const bcrypt = require('bcryptjs')
 const { createGuard, safeNext } = require('../plugins/protected-urls/src/guard')
 const session = require('../plugins/protected-urls/src/session')
@@ -67,7 +68,11 @@ function run (mw, { method = 'GET', path = '/', url, headers = {}, ip = '10.0.0.
         const res = {
             statusCode: 200,
             headers: {},
-            setHeader (k, v) { this.headers[k.toLowerCase()] = v },
+            setHeader (k, v) {
+                http.validateHeaderValue(k, v) // throws like a real response on bad characters
+                this.headers[k.toLowerCase()] = v
+            },
+            removeHeader (k) { delete this.headers[k.toLowerCase()] },
             getHeader (k) { return this.headers[k.toLowerCase()] },
             end (data) {
                 resolve({ next: false, status: this.statusCode, headers: this.headers, body: data ? String(data) : '', req })
@@ -137,7 +142,8 @@ test('GET /_auth/login?next=/dashboard → 200 form posting to login with hidden
     assert.match(r.body, /name="username"/)
     assert.match(r.body, /name="password"/)
     assert.match(r.body, /type="password"/)
-    assert.match(r.body, /\/images\/node-red-icon\.svg/)
+    assert.match(r.body, /<svg/)
+    assert.ok(!r.body.includes('/images/'))
     assert.match(r.body, /prefers-color-scheme: dark/)
     assert.match(r.body, /name="viewport"/)
 })
@@ -349,7 +355,8 @@ test('GET /_auth/logout clears the cookie and shows the logged-out page', async 
     for (const attr of ['Max-Age=0', 'Path=/', 'HttpOnly', 'SameSite=Lax']) assert.ok(parts.includes(attr), attr)
     assert.match(r.body, /You are logged out/)
     assert.match(r.body, /<a href="login">Log in again<\/a>/)
-    assert.match(r.body, /\/images\/node-red-icon\.svg/)
+    assert.match(r.body, /<svg/)
+    assert.ok(!r.body.includes('/images/'))
     const s = await run(guard.httpMiddleware, { path: '/_auth/logout', headers: { 'X-Forwarded-Proto': 'https' } })
     assert.ok(cookieOf(s).split('; ').includes('Secure'))
 })
@@ -387,5 +394,64 @@ test('renderLoggedOut and renderLogin are self-contained pages', () => {
         assert.match(html, /^<!doctype html>/)
         assert.ok(!/<script/i.test(html))
         assert.ok(!/<link /i.test(html))
+    }
+})
+
+// ---------------------------------------------------------------- fix round 1
+
+test('safeNext percent-encodes characters outside printable ASCII, keeping existing escapes', () => {
+    assert.equal(safeNext('/日'), '/%E6%97%A5')
+    assert.equal(safeNext('/é?q=ü'), '/%C3%A9?q=%C3%BC')
+    assert.equal(safeNext('/a b'), '/a%20b')
+    assert.equal(safeNext('/a%20b%2F'), '/a%20b%2F')
+    assert.equal(safeNext('/\uD800'), '/', 'lone surrogate')
+    assert.equal(safeNext('/\u00a0x'), '/%C2%A0x')
+})
+
+test('non-ASCII next → 302 with an ASCII Location and the cookie, never a 500', async () => {
+    for (const [next, location] of [['/日', '/%E6%97%A5'], ['/é', '/%C3%A9']]) {
+        const { guard } = await makeGuard()
+        const r = await run(guard.httpMiddleware, post({ username: 'admin', password: 'editor-pass', next }))
+        assert.equal(r.status, 302, next)
+        assert.equal(r.headers.location, location)
+        assert.match(cookieOf(r), /^nr_auth=/)
+        const l = await run(guard.httpMiddleware, { path: '/_auth/login', url: '/_auth/login?next=' + encodeURIComponent(next) })
+        assert.equal(l.status, 200)
+        assert.ok(l.body.includes(`name="next" value="${location}"`))
+    }
+})
+
+test('a header error on the success path never leaves a cookie on the error reply', async () => {
+    const { guard } = await makeGuard()
+    // a mount path Node would refuse in a header is ignored, not sent
+    const r = await run(guard.httpMiddleware, post({ username: 'admin', password: 'editor-pass', next: '/x' }, { baseUrl: '/b\u0100' }))
+    assert.equal(r.status, 302)
+    assert.equal(r.headers.location, '/x')
+
+    // if writing Location still fails, the 500 carries no cookie
+    const req = Readable.from([Buffer.from(form({ username: 'admin', password: 'editor-pass', next: '/x' }))])
+    Object.assign(req, { method: 'POST', path: '/_auth/login', url: '/_auth/login', baseUrl: '', headers: { 'content-type': FORM }, socket: { remoteAddress: '10.8.8.8' } })
+    const out = await new Promise(resolve => {
+        const res = {
+            statusCode: 200,
+            headers: {},
+            setHeader (k, v) {
+                if (k.toLowerCase() === 'location') throw new TypeError('bad header')
+                this.headers[k.toLowerCase()] = v
+            },
+            removeHeader (k) { delete this.headers[k.toLowerCase()] },
+            end () { resolve({ status: this.statusCode, headers: this.headers }) }
+        }
+        guard.httpMiddleware(req, res, () => resolve({ next: true }))
+    })
+    assert.equal(out.status, 500)
+    assert.equal(out.headers['set-cookie'], undefined)
+})
+
+test('pages inline the Node-RED icon and load nothing from /images', () => {
+    for (const html of [pages.renderLogin({ next: '/' }), pages.renderLoggedOut(), pages.renderBlocked(3)]) {
+        assert.match(html, /<svg[^>]*viewBox="0 0 480 480"/)
+        assert.ok(!html.includes('/images/'))
+        assert.ok(!/<img/i.test(html))
     }
 })

@@ -1,5 +1,6 @@
 // The login and logout routes: GET|POST /_auth/login and GET /_auth/logout,
 // relative to where the guard is mounted (httpNodeRoot).
+const http = require('node:http')
 const session = require('./session')
 const pages = require('./pages')
 const loginGuard = require('../../../loginguard')
@@ -19,12 +20,18 @@ const TEXT_HEADERS = { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Contr
 // A same-site path to redirect to after login, or '/' if raw is anything else:
 // it must start with exactly one '/', and may not contain '\' or control
 // characters or start with something scheme-like ('/javascript:...').
+// Characters outside printable ASCII (space, non-Latin text) are percent-encoded,
+// so the result is always a valid Location header; existing %XX escapes are kept.
 function safeNext (raw) {
     if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//')) return '/'
     // eslint-disable-next-line no-control-regex
     if (/[\\\u0000-\u001f\u007f]/.test(raw)) return '/'
     if (/^[a-z][a-z0-9+.-]*:/i.test(raw.slice(1))) return '/'
-    return raw
+    try {
+        return raw.replace(/[^\x21-\x7e]/gu, encodeURIComponent)
+    } catch {
+        return '/' // a lone surrogate can't be encoded
+    }
 }
 
 function reply (res, status, headers, body) {
@@ -140,12 +147,16 @@ function createLoginRoutes ({ accounts, limiter, failDelayMs, sleep }) {
                 pages.renderBlocked(Math.ceil(a.retryAfter / 60)))
         }
         if (a.account) {
-            limiter.succeed(ip)
-            return reply(res, 302, {
-                'Set-Cookie': cookie(req, accounts.issueToken(a.account), MAX_AGE_S),
+            // Build and check every header before writing any, so a failure can't
+            // leave the session cookie on an error reply. Location goes first.
+            const headers = {
                 Location: redirectTarget(req, next),
-                'Cache-Control': 'no-store'
-            }, '')
+                'Cache-Control': 'no-store',
+                'Set-Cookie': cookie(req, accounts.issueToken(a.account), MAX_AGE_S)
+            }
+            for (const [k, v] of Object.entries(headers)) http.validateHeaderValue(k, v)
+            limiter.succeed(ip)
+            return reply(res, 302, headers, '')
         }
         if (failDelayMs > 0) await sleep(failDelayMs)
         return reply(res, 401, PAGE_HEADERS, pages.renderLogin({ next: safeNext(next), error: 'Wrong username or password' }))
