@@ -1,0 +1,225 @@
+<style>
+    #red-ui-settings-tab-context-storage {
+        position: absolute;
+        top: 0;
+        right: 0;
+        left: 0;
+        bottom: 0;
+        padding: 8px 20px 20px;
+        overflow-y: auto;
+    }
+    #red-ui-settings-tab-context-storage .red-ui-cs-desc {
+        color: var(--red-ui-secondary-text-color);
+        margin: 4px 10px 8px;
+    }
+    #red-ui-settings-tab-context-storage .red-ui-cs-box {
+        background: var(--red-ui-form-tips-background);
+        border: 1px solid var(--red-ui-secondary-border-color);
+        border-radius: 2px;
+        padding: 8px 10px;
+        margin: 8px 10px;
+    }
+    #red-ui-settings-tab-context-storage .red-ui-cs-warning {
+        border-left: 4px solid var(--red-ui-text-color-warning);
+    }
+    #red-ui-settings-tab-context-storage .red-ui-cs-warning i.fa {
+        color: var(--red-ui-text-color-warning);
+        margin-right: 4px;
+    }
+    #red-ui-settings-tab-context-storage .red-ui-cs-error {
+        color: var(--red-ui-text-color-error);
+        font-size: 0.9em;
+        margin-top: 3px;
+    }
+    #red-ui-settings-tab-context-storage .red-ui-cs-indent {
+        margin-left: 28px;
+    }
+    #red-ui-settings-tab-context-storage .red-ui-cs-option label {
+        width: auto;
+        margin: 0 0 0 6px;
+    }
+    #red-ui-settings-tab-context-storage .red-ui-cs-option input[type=radio] {
+        margin: 0;
+        width: auto;
+    }
+    #red-ui-settings-tab-context-storage .red-ui-cs-actions {
+        text-align: right;
+        padding: 10px;
+    }
+</style>
+
+<script type="text/javascript">
+(function () {
+    var API_URL = 'context-storage/config';
+    var NO_DB = 'Set TURSO_DATABASE_URL or DATABASE_URL to use the database store';
+    var STORE_NAMES = { memory: 'Memory', db: 'Database' };
+    var SOURCE_NAMES = { editor: 'your choice', env: 'the server setting', 'built-in': 'the built-in default' };
+
+    // Fills in anything missing from a reply the server sent, so rendering never breaks.
+    function cleanConfig (cfg) {
+        var c = cfg && typeof cfg === 'object' ? cfg : {};
+        function store (v) { return v === 'memory' || v === 'db' ? v : null; }
+        return {
+            active: store(c.active),
+            activeSource: typeof c.activeSource === 'string' ? c.activeSource : null,
+            saved: store(c.saved),
+            env: store(c.env),
+            dbAvailable: c.dbAvailable === true,
+            restartNeeded: c.restartNeeded === true,
+            choiceError: c.choiceError === true
+        };
+    }
+
+    function errorMessage (xhr, fallback) {
+        var data = xhr.responseJSON;
+        if (data && typeof data.error === 'string' && data.error) return data.error;
+        if (xhr.status === 0) return 'Could not reach Node-RED. Check that it is running, then try again.';
+        if (xhr.status === 401 || xhr.status === 403) {
+            return 'You are not allowed to change these settings. Log in to the editor again, then try again.';
+        }
+        return fallback;
+    }
+
+    function buildPane () {
+        var current = cleanConfig(null);
+        var busy = false;
+
+        var pane = $('<div id="red-ui-settings-tab-context-storage" class="red-ui-help"></div>');
+        var status = $('<div class="red-ui-cs-desc"></div>').text('Loading…').appendTo(pane);
+        var body = $('<div></div>').hide().appendTo(pane);
+
+        $('<h3></h3>').text('Context storage').appendTo(body);
+        $('<div class="red-ui-cs-desc"></div>')
+            .text('Where flow.set and global.set keep values when no store is named:')
+            .appendTo(body);
+
+        var options = {};
+        function addOption (value, labelText) {
+            var row = $('<div class="red-ui-settings-row red-ui-cs-option"></div>').appendTo(body);
+            var id = 'red-ui-cs-' + value;
+            options[value] = $('<input type="radio" name="red-ui-cs-choice">').attr('id', id).val(value).appendTo(row);
+            var label = $('<label></label>').attr('for', id).text(labelText).appendTo(row);
+            return { row: row, label: label };
+        }
+        addOption('memory', 'Memory – fast, lost on restart');
+        var dbOption = addOption('db', 'Database – kept across restarts');
+        var dbReason = $('<div class="red-ui-cs-desc red-ui-cs-indent"></div>').text(NO_DB).hide().appendTo(body);
+        var serverOption = addOption('server', '');
+
+        var nowUsing = $('<div class="red-ui-cs-box"></div>').appendTo(body);
+        var nowUsingText = $('<div></div>').appendTo(nowUsing);
+        var choiceError = $('<div class="red-ui-cs-error"></div>')
+            .text('Couldn\'t read your saved choice')
+            .hide()
+            .appendTo(nowUsing);
+
+        var restartBox = $('<div class="red-ui-cs-box red-ui-cs-warning"></div>').hide().appendTo(body);
+        $('<i class="fa fa-warning"></i>').appendTo(restartBox);
+        $('<span></span>').text('Restart Node-RED to use your new choice.').appendTo(restartBox);
+        $('<div></div>').css('margin-top', '3px')
+            .text('On Render: Dashboard → your service → Manual Deploy → Restart service')
+            .appendTo(restartBox);
+
+        var tip = $('<div class="red-ui-cs-box"></div>').appendTo(body);
+        $('<div></div>').text('Tip: you can always pick a store per value:').appendTo(tip);
+        $('<div></div>').css('margin-top', '3px').appendTo(tip)
+            .append($('<code></code>').text('flow.set(\'count\', 5, \'db\')'))
+            .append($('<code></code>').css('margin-left', '24px').text('flow.get(\'count\', \'db\')'));
+
+        var generalError = $('<div class="red-ui-cs-error"></div>').css('padding', '0 10px').hide().appendTo(body);
+        var actions = $('<div class="red-ui-cs-actions"></div>').appendTo(body);
+        var saveButton = $('<button type="button" class="red-ui-button primary"></button>').text('Save').appendTo(actions);
+
+        function showError (message) {
+            generalError.text(message || '').toggle(!!message);
+        }
+
+        function render () {
+            serverOption.label.text('Use the server setting (CONTEXT_STORAGE = ' + (current.env || 'not set') + ')');
+            options.db.prop('disabled', !current.dbAvailable);
+            dbOption.label.css('opacity', current.dbAvailable ? '' : '0.6');
+            dbReason.toggle(!current.dbAvailable);
+            var pick = current.saved || 'server';
+            options[pick].prop('checked', true);
+
+            if (current.active) {
+                nowUsingText.text('Now using: ' + STORE_NAMES[current.active] +
+                    (SOURCE_NAMES[current.activeSource] ? ' (from ' + SOURCE_NAMES[current.activeSource] + ')' : ''));
+            } else {
+                nowUsingText.text('Now using: unknown');
+            }
+            choiceError.toggle(current.choiceError);
+            restartBox.toggle(current.restartNeeded);
+            showError('');
+        }
+
+        function setBusy (value) {
+            busy = value;
+            saveButton.prop('disabled', value).toggleClass('disabled', value).text(value ? 'Saving…' : 'Save');
+        }
+
+        function load () {
+            status.empty().text('Loading…').show();
+            body.hide();
+            $.ajax({ url: API_URL, method: 'GET', dataType: 'json', cache: false })
+                .done(function (cfg) {
+                    current = cleanConfig(cfg);
+                    render();
+                    status.hide();
+                    body.show();
+                })
+                .fail(function (xhr) {
+                    status.empty();
+                    $('<div class="red-ui-cs-error"></div>')
+                        .text(errorMessage(xhr, 'Could not load the context storage settings.'))
+                        .appendTo(status);
+                    $('<button type="button" class="red-ui-button"></button>')
+                        .text('Try again')
+                        .css('margin-top', '8px')
+                        .on('click', load)
+                        .appendTo(status);
+                });
+        }
+
+        function save () {
+            if (busy) return;
+            showError('');
+            var pick = body.find('input[name=red-ui-cs-choice]:checked').val();
+            var payload = { saved: pick === 'memory' || pick === 'db' ? pick : null };
+            setBusy(true);
+            $.ajax({
+                url: API_URL,
+                method: 'PUT',
+                contentType: 'application/json',
+                data: JSON.stringify(payload),
+                dataType: 'json'
+            })
+                .done(function (cfg) {
+                    current = cleanConfig(cfg);
+                    render();
+                    RED.notify('Context storage saved', 'success');
+                })
+                .fail(function (xhr) {
+                    showError(errorMessage(xhr, 'Could not save the setting.') + ' Nothing was changed.');
+                })
+                .always(function () { setBusy(false); });
+        }
+
+        saveButton.on('click', save);
+
+        load();
+        return pane;
+    }
+
+    RED.plugins.registerPlugin('context-storage', {
+        onadd: function () {
+            RED.userSettings.add({
+                id: 'context-storage',
+                title: 'Context storage',
+                get: buildPane,
+                close: function () {}
+            });
+        }
+    });
+})();
+</script>
