@@ -1,0 +1,352 @@
+// The protected-URL guard: holds the current rules in memory, checks accounts,
+// and answers HTTP requests for node routes (httpNodeAuth) and static files
+// (httpStaticMiddleware). One instance is shared by settings.js and the editor plugin.
+const bcrypt = require('bcryptjs')
+const paths = require('./paths')
+const session = require('./session')
+const pages = require('./pages')
+const loginGuard = require('../../../loginguard')
+
+const BCRYPT_COST = 10
+const MIN_PASSWORD = 8
+const REALM = 'Basic realm="Protected"'
+const BACKOFF_START_MS = 1000
+const BACKOFF_MAX_MS = 30000
+
+const defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+function createGuard ({
+    store,
+    limiter,
+    adminRoot,
+    editorAccount,
+    now = Date.now,
+    failDelayMs = loginGuard.FAIL_DELAY_MS,
+    bcryptCost = BCRYPT_COST,
+    sleep = defaultSleep,
+    log = console
+}) {
+    if (typeof adminRoot !== 'string' || paths.normalizePattern(adminRoot) === '/' || paths.normalizePattern(adminRoot) === '') {
+        throw new Error('protected-urls: adminRoot must be a path below / (e.g. /red)')
+    }
+
+    // ------------------------------------------------------------ state
+
+    let config = null // { enabled, paths, viewer: { username, passwordHash } | null, secret }
+    let dashboardBases = []
+    let queue = Promise.resolve()
+    const listeners = []
+
+    // Turns whatever the store returned (possibly hand-edited) into a valid config.
+    function sanitize (raw) {
+        const c = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+        if (raw !== null && c !== raw) log.warn('protected-urls: stored config is not an object; ignoring it')
+
+        let enabled = c.enabled
+        if (typeof enabled !== 'boolean') {
+            if (enabled !== undefined) log.warn('protected-urls: stored "enabled" is not true/false; using false')
+            enabled = false
+        }
+
+        let list = []
+        if (Array.isArray(c.paths)) {
+            const strings = c.paths.filter(p => typeof p === 'string')
+            const checked = paths.validatePatterns(strings)
+            if (strings.length !== c.paths.length || checked.errors.length) {
+                log.warn('protected-urls: ignoring invalid stored paths: ' +
+                    checked.errors.map(e => JSON.stringify(strings[e.index]) + ' (' + e.message + ')').join(', '))
+            }
+            list = checked.patterns
+        } else if (c.paths !== undefined) {
+            log.warn('protected-urls: stored "paths" is not a list; ignoring it')
+        }
+
+        let viewer = null
+        const v = c.viewer
+        if (v && typeof v === 'object' && typeof v.username === 'string' && v.username &&
+            typeof v.passwordHash === 'string' && v.passwordHash) {
+            viewer = { username: v.username, passwordHash: v.passwordHash }
+        } else if (v !== null && v !== undefined) {
+            log.warn('protected-urls: stored viewer login is incomplete; ignoring it')
+        }
+
+        const secret = typeof c.secret === 'string' && c.secret ? c.secret : null
+        return { enabled, paths: list, viewer, secret }
+    }
+
+    async function load () {
+        let delay = BACKOFF_START_MS
+        for (;;) {
+            try {
+                const next = sanitize(await store.load())
+                if (!next.secret) {
+                    next.secret = session.newSecret()
+                    await store.save(next)
+                }
+                config = next
+                return
+            } catch (err) {
+                log.error(`protected-urls: could not load config (${err.message}); retrying in ${delay / 1000}s`)
+                await sleep(delay)
+                delay = Math.min(delay * 2, BACKOFF_MAX_MS)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ accounts
+
+    function currentEditor () {
+        const e = editorAccount()
+        return e && typeof e.username === 'string' && e.username && typeof e.password === 'string' && e.password
+            ? e
+            : null
+    }
+
+    function fingerprintFor (account) {
+        if (account === 'editor') {
+            const e = currentEditor()
+            return e ? session.fingerprint(e.username + ':' + e.password, config.secret) : null
+        }
+        if (account === 'viewer') {
+            return config.viewer ? session.fingerprint(config.viewer.passwordHash, config.secret) : null
+        }
+        return null
+    }
+
+    function cookieValid (headers) {
+        const header = headers.cookie
+        if (typeof header !== 'string') return false
+        for (const part of header.split(';')) {
+            const eq = part.indexOf('=')
+            if (eq === -1 || part.slice(0, eq).trim() !== session.COOKIE_NAME) continue
+            const payload = session.verify(part.slice(eq + 1).trim(), config.secret, now())
+            if (!payload) continue
+            const fp = fingerprintFor(payload.account)
+            if (fp && loginGuard.safeEqual(fp, payload.fp)) return true
+        }
+        return false
+    }
+
+    // Returns the account name if the credentials match, else null.
+    // When the viewer has the editor's username, either password is accepted.
+    async function checkCredentials (username, password) {
+        const e = currentEditor()
+        if (e) {
+            const userOk = loginGuard.safeEqual(username, e.username)
+            const passOk = loginGuard.safeEqual(password, e.password)
+            if (userOk && passOk) return 'editor'
+        }
+        const v = config.viewer
+        if (v && loginGuard.safeEqual(username, v.username) && await bcrypt.compare(password, v.passwordHash)) {
+            return 'viewer'
+        }
+        return null
+    }
+
+    function parseBasic (header) {
+        const m = /^Basic\s+(\S+)\s*$/i.exec(header)
+        if (!m) return null
+        const text = Buffer.from(m[1], 'base64').toString('utf8')
+        const colon = text.indexOf(':')
+        if (colon === -1) return null
+        return { username: text.slice(0, colon), password: text.slice(colon + 1) }
+    }
+
+    // ------------------------------------------------------------ request checks
+
+    // Decides what to do with a request. Results:
+    //   public | ok | unready | bad-path | blocked (+retryAfter) | bad-credentials | no-auth
+    async function evaluate (rawPath, headers, ip) {
+        const path = paths.cleanRequestPath(rawPath)
+        if (path === null) return { result: 'bad-path' }
+        if (paths.isAlwaysPublic(path, adminRoot)) return { result: 'public' }
+        if (!config || !config.secret) return { result: 'unready' }
+        if (!config.enabled || !paths.matches(config.paths, path)) return { result: 'public' }
+        if (cookieValid(headers)) return { result: 'ok' }
+
+        const auth = headers.authorization
+        if (typeof auth !== 'string' || !auth) return { result: 'no-auth' }
+        if (ip !== undefined) {
+            const status = limiter.check(ip, now())
+            if (status.blocked) return { result: 'blocked', retryAfter: status.retryAfter }
+        }
+        const creds = parseBasic(auth)
+        if (creds && await checkCredentials(creds.username, creds.password)) return { result: 'ok' }
+        if (ip !== undefined) limiter.fail(ip, { global: false }, now())
+        if (failDelayMs > 0) await sleep(failDelayMs)
+        return { result: 'bad-credentials' }
+    }
+
+    // Shared by the HTTP, socket.io and ws checks. Resolves to 'public' | 'ok' | 'denied'.
+    async function checkRequest ({ path, headers, ip }) {
+        const { result } = await evaluate(path, headers || {}, ip)
+        return result === 'public' || result === 'ok' ? result : 'denied'
+    }
+
+    // ------------------------------------------------------------ HTTP replies
+
+    function reply (res, status, headers, body) {
+        res.statusCode = status
+        for (const [k, v] of Object.entries(headers)) res.setHeader(k, v)
+        res.end(body)
+    }
+
+    const text = { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }
+
+    function isPageLoad (req) {
+        return (req.method === 'GET' || req.method === 'HEAD') && /text\/html/i.test(req.headers.accept || '')
+    }
+
+    function loginRedirect (req) {
+        const original = req.originalUrl || req.url || req.path
+        return (req.baseUrl || '') + '/_auth/login?next=' + encodeURIComponent(original)
+    }
+
+    function middleware ({ staticFiles }) {
+        return (req, res, next) => {
+            Promise.resolve()
+                .then(() => {
+                    if (staticFiles && !config) return { result: 'public' }
+                    return evaluate(req.path, req.headers || {}, loginGuard.clientIp(req))
+                })
+                .then(({ result, retryAfter }) => {
+                    switch (result) {
+                    case 'public':
+                    case 'ok':
+                        return next()
+                    case 'bad-path':
+                        return reply(res, 400, text, 'Bad request')
+                    case 'unready':
+                        return reply(res, 503, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '5' }, pages.renderStarting())
+                    case 'blocked':
+                        return reply(res, 429, { ...text, 'Retry-After': String(retryAfter) }, 'Too many failed logins. Try again later.')
+                    default:
+                        if (result === 'no-auth' && isPageLoad(req)) {
+                            return reply(res, 302, { Location: loginRedirect(req), 'Cache-Control': 'no-store' }, '')
+                        }
+                        return reply(res, 401, { ...text, 'WWW-Authenticate': REALM }, 'Login required')
+                    }
+                }, err => {
+                    log.error('protected-urls: request check failed: ' + (err && err.stack ? err.stack : err))
+                    if (!res.headersSent) reply(res, 500, text, 'Internal error')
+                })
+                .catch(err => log.error('protected-urls: error after the request check: ' + (err && err.stack ? err.stack : err)))
+        }
+    }
+
+    // ------------------------------------------------------------ config API
+
+    function validateUpdate (input) {
+        const errors = []
+        const i = input && typeof input === 'object' ? input : {}
+        if (typeof i.enabled !== 'boolean') errors.push({ field: 'enabled', message: 'Must be true or false' })
+
+        let list = []
+        if (!Array.isArray(i.paths)) {
+            errors.push({ field: 'paths', message: 'Must be a list of URLs' })
+        } else {
+            i.paths.forEach((p, index) => {
+                if (typeof p !== 'string') errors.push({ field: 'paths', index, message: 'Must be text' })
+            })
+            const checked = paths.validatePatterns(i.paths.map(p => (typeof p === 'string' ? p : '')))
+            for (const e of checked.errors) {
+                if (typeof i.paths[e.index] === 'string') errors.push({ field: 'paths', index: e.index, message: e.message })
+            }
+            list = checked.patterns
+        }
+
+        let viewer = null
+        let password = null
+        if (i.viewer !== null && i.viewer !== undefined) {
+            if (typeof i.viewer !== 'object' || Array.isArray(i.viewer)) {
+                errors.push({ field: 'viewer', message: 'Must be a username and password, or empty' })
+            } else {
+                const username = typeof i.viewer.username === 'string' ? i.viewer.username.trim() : ''
+                if (!username) errors.push({ field: 'viewer.username', message: 'Enter a username' })
+                else if (username.includes(':')) errors.push({ field: 'viewer.username', message: 'Cannot contain :' })
+                const pw = i.viewer.password
+                if (pw !== undefined && pw !== null && typeof pw !== 'string') {
+                    errors.push({ field: 'viewer.password', message: 'Must be text' })
+                } else if (typeof pw === 'string' && pw !== '') {
+                    if (pw.length < MIN_PASSWORD) errors.push({ field: 'viewer.password', message: `Use at least ${MIN_PASSWORD} characters` })
+                    else password = pw
+                } else if (!config.viewer) {
+                    errors.push({ field: 'viewer.password', message: 'Set a password for the viewer login' })
+                }
+                viewer = { username }
+            }
+        } else if (i.viewer === undefined) {
+            errors.push({ field: 'viewer', message: 'Missing viewer' })
+        }
+
+        if (i.enabled === true && !viewer && !currentEditor()) {
+            errors.push({ field: 'enabled', message: 'No login is set up: add a viewer login, or set NODE_RED_USERNAME and NODE_RED_PASSWORD' })
+        }
+        return { errors, enabled: i.enabled, list, viewer, password }
+    }
+
+    async function applyUpdate (input) {
+        if (!config) throw new Error('protected-urls: config is not loaded yet')
+        const v = validateUpdate(input)
+        if (v.errors.length) return { ok: false, errors: v.errors }
+        let viewer = null
+        if (v.viewer) {
+            const passwordHash = v.password !== null
+                ? await bcrypt.hash(v.password, bcryptCost)
+                : config.viewer.passwordHash
+            viewer = { username: v.viewer.username, passwordHash }
+        }
+        const next = { enabled: v.enabled, paths: v.list, viewer, secret: config.secret }
+        await store.save(next)
+        config = next
+        for (const fn of listeners) {
+            try {
+                fn()
+            } catch (err) {
+                log.error('protected-urls: change listener failed: ' + err.message)
+            }
+        }
+        return { ok: true }
+    }
+
+    // A second call waits for the first, so saves never interleave.
+    function update (input) {
+        const run = queue.then(() => applyUpdate(input))
+        queue = run.catch(() => {})
+        return run
+    }
+
+    function getPublicConfig () {
+        const c = config || { enabled: false, paths: [], viewer: null }
+        const lowerBases = dashboardBases.map(b => b.toLowerCase())
+        return {
+            enabled: c.enabled,
+            paths: [...c.paths],
+            viewer: c.viewer ? { username: c.viewer.username, hasPassword: true } : null,
+            editorLoginConfigured: !!currentEditor(),
+            dashboardBases: [...dashboardBases],
+            sharedConnectionWarnings: c.paths.filter(p =>
+                dashboardBases.some((b, n) => paths.overlaps(p, b) && p.toLowerCase() !== lowerBases[n]))
+        }
+    }
+
+    function setDashboardBases (bases) {
+        dashboardBases = (Array.isArray(bases) ? bases : [])
+            .filter(b => typeof b === 'string' && b.trim().startsWith('/'))
+            .map(paths.normalizePattern)
+    }
+
+    return {
+        load,
+        get ready () { return !!(config && config.secret) },
+        getPublicConfig,
+        update,
+        setDashboardBases,
+        checkRequest,
+        httpMiddleware: middleware({ staticFiles: false }),
+        staticMiddleware: middleware({ staticFiles: true }),
+        onChange (fn) { listeners.push(fn) }
+    }
+}
+
+module.exports = { createGuard }
