@@ -297,3 +297,87 @@ test('contextStorage: each module names itself for Node-RED\'s startup log', () 
         assert.equal(result[name].module.toString(), 'context-storage:' + name)
     }
 })
+
+test('switch: db chosen without a database logs that values are lost on restart', async () => {
+    const log = fakeLog()
+    const store = createSwitchStore({ choice: choiceOf('db'), env: () => undefined, hasDb: () => false, log })
+    await store.open()
+    assert.equal(log.lines.warn.length, 1)
+    assert.match(log.lines.warn[0], /no database is set/)
+    assert.match(log.lines.warn[0], /lost on restart/)
+})
+
+test('switch: no warning when db is chosen with a database, or memory without one', async () => {
+    let log = fakeLog()
+    await createSwitchStore({ choice: choiceOf('db'), env: () => undefined, hasDb: () => true, log }).open()
+    assert.deepEqual(log.lines.warn, [])
+    registry._reset()
+    log = fakeLog()
+    await createSwitchStore({ choice: choiceOf('memory'), env: () => undefined, hasDb: () => false, log }).open()
+    assert.deepEqual(log.lines.warn, [])
+})
+
+test('contextStorage: the default store knows whether a database was configured', async () => {
+    const log = fakeLog()
+    const cfg = contextIndex.contextStorage({ appName: 'x' }, { db: null, userDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-')), log })
+    const saved = process.env.CONTEXT_STORAGE
+    process.env.CONTEXT_STORAGE = 'db'
+    try {
+        await cfg.default.module().open()
+    } finally {
+        if (saved === undefined) delete process.env.CONTEXT_STORAGE
+        else process.env.CONTEXT_STORAGE = saved
+    }
+    assert.ok(log.lines.warn.some(l => /no database is set/.test(l)), log.lines.warn.join('\n'))
+})
+
+// The editor plugin, with a stand-in for RED that records its routes.
+function loadPlugin () {
+    const routes = {}
+    const RED = {
+        log: { error () {} },
+        plugins: { registerPlugin () {} },
+        auth: { needsPermission: () => (req, res, next) => next() },
+        httpAdmin: { get: (p, mw, h) => { routes.get = h }, put: (p, mw, h) => { routes.put = h } }
+    }
+    const file = require.resolve('../plugins/context-storage/context-storage.js')
+    delete require.cache[file]
+    require(file)(RED)
+    return routes
+}
+
+function fakeRes () {
+    const res = { status: 200, body: undefined }
+    res.status = code => { res.code = code; return res }
+    res.json = body => { res.body = body; return res }
+    return res
+}
+
+test('plugin GET: restartNeeded is false when no default store is active', async () => {
+    contextIndex.contextStorage({ appName: 'x' }, { db: null, userDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-')), log: fakeLog() })
+    const routes = loadPlugin()
+    const saved = process.env.CONTEXT_STORAGE
+    process.env.CONTEXT_STORAGE = 'db'
+    try {
+        const res = fakeRes()
+        await routes.get({}, res)
+        assert.equal(res.body.active, null)
+        assert.equal(res.body.restartNeeded, false)
+    } finally {
+        if (saved === undefined) delete process.env.CONTEXT_STORAGE
+        else process.env.CONTEXT_STORAGE = saved
+    }
+})
+
+test('plugin GET: a saved choice that never loads answers 500 after 10 s', async t => {
+    contextIndex.contextStorage({ appName: 'x' }, { db: null, userDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-')), log: fakeLog() })
+    contextIndex.getChoice().load = () => new Promise(() => {})
+    const routes = loadPlugin()
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const res = fakeRes()
+    const done = routes.get({}, res)
+    t.mock.timers.tick(10000)
+    await done
+    assert.equal(res.code, 500)
+    assert.deepEqual(res.body, { error: 'Could not read the context storage setting' })
+})

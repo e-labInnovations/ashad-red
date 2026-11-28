@@ -109,7 +109,7 @@
         var nowUsing = $('<div class="red-ui-cs-box"></div>').appendTo(body);
         var nowUsingText = $('<div></div>').appendTo(nowUsing);
         var choiceError = $('<div class="red-ui-cs-error"></div>')
-            .text('Couldn\'t read your saved choice')
+            .text('Couldn\'t read your saved choice when Node-RED started')
             .hide()
             .appendTo(nowUsing);
 
@@ -135,7 +135,7 @@
         }
 
         function render () {
-            serverOption.label.text('Use the server setting (CONTEXT_STORAGE = ' + (current.env || 'not set') + ')');
+            serverOption.label.text('Use the server setting (CONTEXT_STORAGE = ' + (current.env || 'not set, so Memory') + ')');
             options.db.prop('disabled', !current.dbAvailable);
             dbOption.label.css('opacity', current.dbAvailable ? '' : '0.6');
             dbReason.toggle(!current.dbAvailable);
@@ -144,7 +144,8 @@
 
             if (current.active) {
                 nowUsingText.text('Now using: ' + STORE_NAMES[current.active] +
-                    (SOURCE_NAMES[current.activeSource] ? ' (from ' + SOURCE_NAMES[current.activeSource] + ')' : ''));
+                    (SOURCE_NAMES[current.activeSource] ? ' (from ' + SOURCE_NAMES[current.activeSource] + ')' : '') +
+                    (current.active === 'db' && !current.dbAvailable ? ' – no database is set, so values are lost on restart' : ''));
             } else {
                 nowUsingText.text('Now using: unknown');
             }

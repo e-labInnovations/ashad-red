@@ -40,7 +40,7 @@ function contextStorage (settings, { db = null, userDir, log = redLog } = {}) {
     const myChoice = choice
 
     return {
-        default: { module: named('default', () => createSwitchStore({ choice: myChoice, env: () => process.env.CONTEXT_STORAGE, log })) },
+        default: { module: named('default', () => createSwitchStore({ choice: myChoice, env: () => process.env.CONTEXT_STORAGE, hasDb: () => hasDb, log })) },
         memory: { module: named('memory', () => createMemoryStore({})) },
         db: {
             module: named('db', () => createDbStore({

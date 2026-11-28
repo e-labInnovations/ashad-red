@@ -100,7 +100,7 @@ Everything is set with environment variables. Locally they're read from `.env`; 
 | `LOGIN_MAX_TOTAL_FAILS` | `50` | Failed logins from all IPs before every login is blocked |
 | `LOGIN_LOCK_MINUTES` | `15` | How far back failures count, and how long a block lasts |
 | `LOGIN_FAIL_DELAY` | `1000` | Milliseconds each failed login waits before replying |
-| `CONTEXT_STORAGE` | | `memory` or `db`: where `flow` and `global` values are kept when no store is named. The editor's **Context storage** tab overrides it. |
+| `CONTEXT_STORAGE` | `memory` | `memory` or `db`: where `flow` and `global` values are kept when no store is named. The editor's **Context storage** tab overrides it. |
 | `CONTEXT_FLUSH_SECONDS` | `5` | Seconds between saves of the `db` context store. Must be 1 or more. |
 | `SECURE_LINK` | | Stored with the flows on each save |
 | `UIBROOT` | project folder | Root folder for `node-red-contrib-uibuilder` |
@@ -192,15 +192,15 @@ flow.get('count', 'db')
 1. In the editor: menu (top right) → **Settings** → **Context storage**. Choose **Memory**, **Database** or **Use the server setting**, then **Save**.
 2. With `CONTEXT_STORAGE` set to `memory` or `db` (the **Use the server setting** option follows it).
 
-A change needs a restart. On Render: Dashboard → your service → **Manual Deploy** → **Restart service**. The tab shows what is in use now.
+A change needs a restart. Changing `CONTEXT_STORAGE` on Render restarts the service by itself. A choice made in the editor tab needs a manual restart: Dashboard → your service → **Manual Deploy** → **Restart service**. The tab shows what is in use now.
 
 The editor's **Context** sidebar shows the chosen store's values twice, under `default` and under `memory` or `db`, because `default` points to whichever store you chose.
 
 **Limits of `db`:**
 
-- Values must be JSON-friendly (text, numbers, true/false, lists, objects). Functions and loops can't be saved.
+- Values must be JSON-friendly (text, numbers, true/false, lists, objects). Functions can't be saved. Dates come back as text, and a value that refers to itself is saved with `[Circular]` in place of the loop.
 - Values are saved every 5 seconds (`CONTEXT_FLUSH_SECONDS` changes this). Changes in the last few seconds before a restart, or while a deploy is running, can be lost.
-- Each value can be at most 1 MB.
+- A value over 1 MB keeps working in memory but isn't saved, and a warning is logged. After a restart its last saved value comes back.
 
 ## Good to know
 

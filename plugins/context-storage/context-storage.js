@@ -9,6 +9,7 @@ const { fromEnv } = require('./src/choice')
 const NO_DB = 'Set TURSO_DATABASE_URL or DATABASE_URL to use the database store'
 const SAVE_FAILED = 'Could not save the context storage setting'
 const READ_FAILED = 'Could not read the context storage setting'
+const LOAD_TIMEOUT_MS = 10000
 const errText = err => (err && err.message) || String(err)
 
 // Checks a PUT body; returns an error message, or null when it is fine.
@@ -38,9 +39,20 @@ function describe (saved) {
         saved,
         env,
         dbAvailable: dbAvailable(),
-        restartNeeded: next !== active,
+        restartNeeded: active !== null && next !== active,
         choiceError: !!info.choiceError
     }
+}
+
+// choice.load() raced against a timeout, so a slow database can't leave the tab hanging.
+function loadWithTimeout (choice) {
+    let timer = null
+    const timedOut = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`no answer within ${LOAD_TIMEOUT_MS / 1000} s`)), LOAD_TIMEOUT_MS)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+    })
+    return Promise.race([Promise.resolve().then(() => choice.load()), timedOut])
+        .finally(() => clearTimeout(timer))
 }
 
 module.exports = function (RED) {
@@ -57,7 +69,7 @@ module.exports = function (RED) {
     RED.httpAdmin.get('/context-storage/config', canWrite, async (req, res) => {
         let saved
         try {
-            saved = await choice.load()
+            saved = await loadWithTimeout(choice)
         } catch (err) {
             RED.log.error('context-storage: could not read the saved setting: ' + errText(err))
             return res.status(500).json({ error: READ_FAILED })

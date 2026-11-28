@@ -21,6 +21,7 @@ const errText = err => (err && err.message) || String(err)
 function createSwitchStore ({
     choice,
     env,
+    hasDb = () => true,
     log = console,
     choiceTimeoutMs = DEFAULT_CHOICE_TIMEOUT_MS,
     setTimeout: setT = setTimeout,
@@ -63,6 +64,9 @@ function createSwitchStore ({
             source = 'built-in'
         }
         log.info(`Default context store: ${active} (from ${FROM[source]})`)
+        if (active === 'db' && !hasDb()) {
+            log.warn('Default context store is db but no database is set (TURSO_DATABASE_URL or DATABASE_URL), so values are lost on restart')
+        }
         registry.setDefaultInfo({ active, source, choiceError })
     }
 
