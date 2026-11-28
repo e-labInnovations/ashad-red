@@ -106,6 +106,37 @@ Everything is set with environment variables. Locally they're read from `.env`; 
 > [!WARNING]
 > If `NODE_RED_USERNAME` and `NODE_RED_PASSWORD` aren't both set, the editor has no login and anyone who finds the URL can change your flows. The home page shows a red "no login set" status when this happens.
 
+## Protecting your dashboard and URLs
+
+You can ask visitors for a login before they open a dashboard page or an HTTP endpoint.
+
+1. Open the editor, then the menu (top right) → **Settings** → **Protected URLs**.
+2. Tick **Ask for a login on these URLs**.
+3. Click **add URL** and type a path, such as `/dashboard` or `/api/*`. `/dashboard` also covers `/dashboard/page1` and everything under it. Letter case doesn't matter.
+4. Click **Save**. It works straight away, with no restart.
+
+**One live connection:** a dashboard sends its live data over a single shared connection. If you protect one page, such as `/dashboard/page1`, the live data for the whole dashboard needs a login. The panel reminds you when this applies.
+
+**Who can log in:**
+
+- Your editor login (`NODE_RED_USERNAME` and `NODE_RED_PASSWORD`) always works.
+- Optionally, add a **viewer login** under **Who can log in** to share with classmates or a teacher.
+
+Visitors who aren't logged in see a login page. A login lasts 7 days. To log out, open `/_auth/logout`. If you change or remove the viewer password, that account is logged out everywhere.
+
+**Scripts and webhooks** can't fill in a login page, so they send the login with the request:
+
+```sh
+curl -u user:pass https://<your-app>.onrender.com/api/thing
+```
+
+Paths used by `websocket in` nodes can be protected the same way.
+
+> [!WARNING]
+> If `NODE_RED_USERNAME` and `NODE_RED_PASSWORD` aren't set, your editor is public and anyone can change these settings. Set both in Render's **Environment** tab first.
+
+**If you get locked out:** too many wrong passwords block your IP for `LOGIN_LOCK_MINUTES` (15 by default). Wait it out. Your flows keep running.
+
 ## Good to know
 
 - **Context isn't saved.** Values from `flow.set` and `global.set` live in memory and are lost on restart. Store anything important in a database node instead.
