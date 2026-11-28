@@ -56,6 +56,7 @@ function createDbStore (config = {}) {
     const loadRetryMs = config.loadRetryMs || 1000
     const closeTimeoutMs = config.closeTimeoutMs || 5000
     const maxValueBytes = config.maxValueBytes || 1048576
+    const sizeText = maxValueBytes % 1048576 === 0 ? `${maxValueBytes / 1048576} MB` : `${maxValueBytes} bytes`
     const log = config.log || console
     const setT = config.setTimeout || setTimeout
     const clearT = config.clearTimeout || clearTimeout
@@ -75,6 +76,7 @@ function createDbStore (config = {}) {
     let closing = null
     let tickTimer = null
     let lastLoadError = null
+    let stopOpen = null // ends open()'s retry loop and window timer (used by close)
 
     function later (fn, ms) {
         const t = setT(fn, ms)
@@ -143,11 +145,13 @@ function createDbStore (config = {}) {
         loading = Promise.resolve()
             .then(() => db.loadContext(appName))
             .then(rows => {
-                applyLoad(rows || [])
+                if (!Array.isArray(rows)) throw new Error('loadContext did not return a list of rows')
+                applyLoad(rows)
                 if (lastLoadError) log.info('db context store: saved values loaded')
                 return true
-            }, err => {
-                if (!lastLoadError) log.warn('db context store: could not load saved values, retrying: ' + errText(err))
+            })
+            .catch(err => {
+                if (!lastLoadError && !closing) log.warn('db context store: could not load saved values, retrying: ' + errText(err))
                 lastLoadError = err
                 return false
             })
@@ -163,7 +167,14 @@ function createDbStore (config = {}) {
         for (const [scope, map] of dirty) {
             for (const [key, ver] of map) {
                 const value = data[scope] && hasOwn(data[scope], key) ? data[scope][key] : undefined
-                const { json, circular } = value === undefined ? {} : stringify(value)
+                let json, circular
+                try {
+                    ({ json, circular } = value === undefined ? {} : stringify(value))
+                } catch (err) {
+                    log.warn(`Context value ${scope}/${key} can't be saved: ${errText(err)}`)
+                    forgetDirty(scope, key, ver)
+                    continue
+                }
                 if (json === undefined) {
                     entries.push({ type: 'delete', scope, key, ver })
                     continue
@@ -173,7 +184,7 @@ function createDbStore (config = {}) {
                     log.warn(`db context store: a value in scope ${scope} has a circular reference; that part is saved as "[Circular]"`)
                 }
                 if (Buffer.byteLength(json) > maxValueBytes) {
-                    log.warn(`db context store: not saving key ${key} in scope ${scope}: its JSON is over ${maxValueBytes} bytes (kept in memory only)`)
+                    log.warn(`Context value ${scope}/${key} is over ${sizeText} and won't be saved; after a restart its last saved value comes back.`)
                     forgetDirty(scope, key, ver)
                     continue
                 }
@@ -237,6 +248,7 @@ function createDbStore (config = {}) {
             const finish = () => {
                 if (done) return
                 done = true
+                stopOpen = null
                 clearT(windowTimer)
                 if (retryTimer) clearT(retryTimer)
                 resolve()
@@ -249,6 +261,7 @@ function createDbStore (config = {}) {
                 }
                 finish()
             }, loadWindowMs)
+            stopOpen = finish
             const attempt = () => {
                 retryTimer = null
                 tryLoad().then(ok => {
@@ -265,6 +278,7 @@ function createDbStore (config = {}) {
         closing = (async () => {
             if (tickTimer) clearT(tickTimer)
             tickTimer = null
+            if (stopOpen) stopOpen()
             if (!db) return
             if (!loaded) {
                 if (dirty.size || deletedScopes.size) log.warn('db context store: closing before saved values loaded; recent changes are not saved')

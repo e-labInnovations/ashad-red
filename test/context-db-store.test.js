@@ -341,8 +341,8 @@ test('a key over maxValueBytes is not written, warned once and not retried until
     await store.flush()
     assert.deepEqual(upserts(db.saves[0]), [['f1', 'small', 1]])
     assert.equal(log.warns.length, 1)
-    assert.match(log.warns[0], /f1/)
-    assert.match(log.warns[0], /big/)
+    assert.equal(log.warns[0], "Context value f1/big is over 20 bytes and won't be saved; after a restart its last saved value comes back.")
+    assert.deepEqual(db.saves[0].deletes, [])
     await store.flush()
     assert.equal(db.saves.length, 1)
     assert.equal(store.get('f1', 'big'), 'x'.repeat(50))
@@ -425,5 +425,84 @@ test('db: null keeps values in memory only, with one warning and no flushes', as
     await timers.advance(60000)
     await store.flush()
     await store.close()
+    assert.equal(timers.pending(), 0)
+})
+
+test('the default size warning says 1 MB', async () => {
+    const db = fakeDb()
+    const { store, log } = makeStore(db)
+    await store.open()
+    store.set('f1', 'huge', 'x'.repeat(1048577))
+    await store.flush()
+    assert.equal(db.saves.length, 0)
+    assert.equal(log.warns[0], "Context value f1/huge is over 1 MB and won't be saved; after a restart its last saved value comes back.")
+    await store.close()
+})
+
+test('a value that cannot be serialised is skipped with one warning; other keys still save', async () => {
+    const db = fakeDb()
+    const { store, log } = makeStore(db)
+    await store.open()
+    store.set('f1', 'big', 10n)
+    store.set('f1', 'ok', 2)
+    await store.flush()
+    assert.equal(db.saves.length, 1)
+    assert.deepEqual(upserts(db.saves[0]), [['f1', 'ok', 2]])
+    assert.equal(log.warns.length, 1)
+    assert.match(log.warns[0], /^Context value f1\/big can't be saved: .*BigInt/)
+    assert.equal(log.errors.length, 0)
+
+    const bad = {}
+    Object.defineProperty(bad, 'boom', { enumerable: true, get () { throw new Error('getter blew up') } })
+    store.set('f2', 'bad', bad)
+    store.set('f2', 'fine', 'yes')
+    await store.flush()
+    assert.equal(db.saves.length, 2)
+    assert.deepEqual(upserts(db.saves[1]), [['f2', 'fine', 'yes']])
+    assert.equal(log.warns.length, 2)
+    assert.match(log.warns[1], /^Context value f2\/bad can't be saved: getter blew up/)
+
+    // not retried until set again
+    await store.flush()
+    assert.equal(db.saves.length, 2)
+    assert.equal(log.warns.length, 2)
+    await store.close()
+})
+
+test('loadContext resolving a non-list counts as a failed load, never an unhandled rejection', async () => {
+    const db = fakeDb()
+    let bad = true
+    const real = db.loadContext
+    db.loadContext = appname => bad ? (db.loads++, Promise.resolve(null)) : real(appname)
+    const { store, timers, log } = makeStore(db)
+    let opened = false
+    store.open().then(() => { opened = true })
+    await settle()
+    assert.equal(store.isLoaded(), false)
+    assert.equal(log.warns.length, 1)
+    assert.match(log.warns[0], /could not load/)
+    bad = false
+    await timers.advance(1000)
+    assert.equal(opened, true)
+    assert.equal(store.isLoaded(), true)
+    await store.close()
+})
+
+test('close during the load window stops retries: no loadContext call or log afterwards', async () => {
+    const db = fakeDb()
+    db.failLoads = 1000
+    const { store, timers, log } = makeStore(db)
+    let opened = false
+    store.open().then(() => { opened = true })
+    await timers.advance(1500)
+    const loads = db.loads
+    const warns = log.warns.length
+    await store.close()
+    await settle()
+    assert.equal(opened, true)
+    await timers.advance(60000)
+    assert.equal(db.loads, loads)
+    assert.equal(log.warns.length, warns)
+    assert.equal(log.errors.length, 0)
     assert.equal(timers.pending(), 0)
 })
