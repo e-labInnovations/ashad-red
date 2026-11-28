@@ -57,13 +57,20 @@ function queryParam (req, name) {
     return q === -1 ? null : new URLSearchParams(url.slice(q + 1)).get(name)
 }
 
-// The mount point (httpNodeRoot) is added in front of next, when it is itself a safe path.
-function redirectTarget (req, next) {
-    const target = safeNext(next)
+// The mount point (httpNodeRoot) without a trailing '/', when it is itself a safe path.
+function mountPrefix (req) {
     const base = req.baseUrl
-    return typeof base === 'string' && base && safeNext(base) === base
-        ? base.replace(/\/+$/, '') + target
-        : target
+    return typeof base === 'string' && base && safeNext(base) === base ? base.replace(/\/+$/, '') : ''
+}
+
+// The mount point is added in front of next.
+function redirectTarget (req, next) {
+    return mountPrefix(req) + safeNext(next)
+}
+
+// Absolute, so the form still posts to the right place from /_auth/login/.
+function loginUrl (req) {
+    return mountPrefix(req) + '/_auth/login'
 }
 
 // A cross-site form can't log someone in: Origin, when sent, must name this host.
@@ -129,7 +136,7 @@ async function readForm (req) {
 
 function createLoginRoutes ({ accounts, limiter, failDelayMs, sleep }) {
     function showLogin (req, res) {
-        reply(res, 200, PAGE_HEADERS, pages.renderLogin({ next: safeNext(queryParam(req, 'next')) }))
+        reply(res, 200, PAGE_HEADERS, pages.renderLogin({ next: safeNext(queryParam(req, 'next')), action: loginUrl(req) }))
     }
 
     async function submitLogin (req, res) {
@@ -141,7 +148,7 @@ function createLoginRoutes ({ accounts, limiter, failDelayMs, sleep }) {
 
         const ip = loginGuard.clientIp(req)
         const next = form.get('next')
-        const a = await accounts.attempt(ip, { username: form.get('username'), password: form.get('password') }, { global: true })
+        const a = await accounts.attempt(ip, { username: form.get('username'), password: form.get('password') })
         if (a.blocked) {
             return reply(res, 429, { ...PAGE_HEADERS, 'Retry-After': String(a.retryAfter) },
                 pages.renderBlocked(Math.ceil(a.retryAfter / 60)))
@@ -159,11 +166,11 @@ function createLoginRoutes ({ accounts, limiter, failDelayMs, sleep }) {
             return reply(res, 302, headers, '')
         }
         if (failDelayMs > 0) await sleep(failDelayMs)
-        return reply(res, 401, PAGE_HEADERS, pages.renderLogin({ next: safeNext(next), error: 'Wrong username or password' }))
+        return reply(res, 401, PAGE_HEADERS, pages.renderLogin({ next: safeNext(next), action: loginUrl(req), error: 'Wrong username or password' }))
     }
 
     function logout (req, res) {
-        reply(res, 200, { ...PAGE_HEADERS, 'Set-Cookie': cookie(req, '', 0) }, pages.renderLoggedOut())
+        reply(res, 200, { ...PAGE_HEADERS, 'Set-Cookie': cookie(req, '', 0) }, pages.renderLoggedOut({ loginUrl: loginUrl(req) }))
     }
 
     const routes = {

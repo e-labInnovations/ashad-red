@@ -65,13 +65,14 @@ function renderStarting () {
 <p>This app is still starting. Please try again in a few seconds.</p>`)
 }
 
-function renderLogin ({ next, error } = {}) {
+// action: where the form posts (an absolute path; 'login' if not given).
+function renderLogin ({ next, error, action } = {}) {
     const target = escapeHtml(next || '/')
     const errorLine = error ? `<p class="error" role="alert">${escapeHtml(error)}</p>\n` : ''
     return layout('Log in', `${ICON}
 <h1>Log in</h1>
 <p class="target">to open ${target}</p>
-${errorLine}<form method="post" action="login">
+${errorLine}<form method="post" action="${escapeHtml(action || 'login')}">
 <input type="hidden" name="next" value="${target}">
 <label for="username">Username</label>
 <input type="text" id="username" name="username" autocomplete="username" autocapitalize="none" required autofocus>
@@ -81,11 +82,11 @@ ${errorLine}<form method="post" action="login">
 </form>`)
 }
 
-function renderLoggedOut () {
+function renderLoggedOut ({ loginUrl } = {}) {
     return layout('Logged out', `${ICON}
 <h1>Log out</h1>
 <p>You are logged out.</p>
-<p><a href="login">Log in again</a></p>`)
+<p><a href="${escapeHtml(loginUrl || 'login')}">Log in again</a></p>`)
 }
 
 function renderBlocked (minutes) {

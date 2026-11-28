@@ -1,5 +1,8 @@
 // Slows down password guessing on the editor login (POST <httpAdminRoot>/auth/token).
-// The same limiter is also used by the protected-URL login (/_auth/login).
+// The protected-URL logins (/_auth/login, Basic headers, sockets) use their own limiter
+// with the same settings, so classmates mistyping the viewer password can't lock you
+// out of the editor. A protected-URL failure with the editor's username also counts
+// on the editor's limiter, so the editor password can't be guessed that way either.
 //
 // - Every failed login waits LOGIN_FAIL_DELAY ms before the reply.
 // - An IP with LOGIN_MAX_FAILS failures in LOGIN_LOCK_MINUTES is blocked for LOGIN_LOCK_MINUTES.
@@ -7,7 +10,7 @@
 //   blocked until it passes. This stops guessing spread over many IPs, at the cost of
 //   locking you out of the editor for a while during an attack. Flows keep running.
 //
-// Disable: LOGIN_GUARD=false
+// Disable: LOGIN_GUARD=false (turns off both limiters)
 
 const crypto = require('crypto')
 
@@ -17,7 +20,7 @@ const MAX_TOTAL_FAILS = num('LOGIN_MAX_TOTAL_FAILS', 50)
 const LOCK_MS = num('LOGIN_LOCK_MINUTES', 15) * 60 * 1000
 const FAIL_DELAY_MS = num('LOGIN_FAIL_DELAY', 1000)
 
-// Failure counter shared by the editor login and the protected-URL login.
+// Failure counter. One instance for the editor login, one for the protected-URL logins.
 // - fail(ip, { global }) records a failure for that IP; global:true also counts it
 //   toward the all-IPs total. Use global:false for logins where the username is
 //   not a secret target (so spraying can't lock the editor out).
@@ -67,14 +70,32 @@ const createLimiter = ({ maxFails, maxTotalFails, lockMs }) => {
 }
 
 const disabled = process.env.LOGIN_GUARD === 'false'
-const limiter = disabled
-  ? { check: () => ({ blocked: false, retryAfter: 0 }), fail () {}, succeed () {} }
+const noLimit = () => ({ check: () => ({ blocked: false, retryAfter: 0 }), fail () {}, succeed () {} })
+const fromEnv = () => disabled
+  ? noLimit()
   : createLimiter({ maxFails: MAX_FAILS, maxTotalFails: MAX_TOTAL_FAILS, lockMs: LOCK_MS })
+const limiter = fromEnv()          // the editor login
+const protectedLimiter = fromEnv() // the protected-URL logins
 
-// Render and most hosts put the real client address first in X-Forwarded-For
+// The client address for rate limiting.
+// X-Forwarded-For is a list that each proxy appends to, so its first entries are
+// whatever the client sent and can be faked. Only the right-most entry was added by
+// the proxy in front of us. On Render (RENDER is set on every service) the edge also
+// sends True-Client-IP / CF-Connecting-IP with the real address, so those come first.
+const header = (req, name) => {
+  const v = req.headers[name]
+  return typeof v === 'string' ? v.trim() : ''
+}
+const lastForwarded = req => {
+  const list = header(req, 'x-forwarded-for').split(',').map(s => s.trim()).filter(Boolean)
+  return list.length ? list[list.length - 1] : ''
+}
 const clientIp = req => {
-  const fwd = req.headers['x-forwarded-for']
-  return ((fwd ? fwd.split(',')[0] : req.socket.remoteAddress) || '').trim()
+  const socketIp = String((req.socket && req.socket.remoteAddress) || '').trim()
+  if (process.env.RENDER) {
+    return header(req, 'true-client-ip') || header(req, 'cf-connecting-ip') || lastForwarded(req) || socketIp
+  }
+  return lastForwarded(req) || socketIp
 }
 
 const middleware = (req, res, next) => {
@@ -114,6 +135,7 @@ module.exports = {
   safeEqual,
   createLimiter,
   limiter,
+  protectedLimiter,
   clientIp,
   FAIL_DELAY_MS
 }

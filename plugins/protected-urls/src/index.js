@@ -60,10 +60,15 @@ function apply (settings, { db = null, userDir } = {}) {
     })
     const g = createGuard({
         store,
-        limiter: loginGuard.limiter,
+        // Its own limiter, so viewer-login typos never lock out the editor; editor-username
+        // failures still reach the editor's limiter (see accounts.js attempt()).
+        limiter: loginGuard.protectedLimiter,
+        editorLimiter: loginGuard.limiter,
         adminRoot: settings.httpAdminRoot,
         httpNodeRoot: settings.httpNodeRoot || '/',
-        editorAccount
+        editorAccount,
+        // No debug: console.debug would print the expected boot-time load retries
+        log: { error: console.error, warn: console.warn, info: console.log }
     })
 
     const httpStatic = guardStatic(settings.httpStatic, g.staticMiddleware)

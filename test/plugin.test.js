@@ -4,7 +4,11 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { EventEmitter } = require('node:events')
+// Set before requiring: loginguard reads its env vars at load time (keeps failures fast)
+process.env.LOGIN_FAIL_DELAY = '1'
+delete process.env.LOGIN_GUARD
 const index = require('../plugins/protected-urls/src')
+const loginGuard = require('../loginguard')
 
 const quietLog = { error () {}, warn () {}, info () {} }
 
@@ -42,6 +46,52 @@ test('apply wires the guard into the settings', async t => {
 
     await settled(guard)
     assert.ok(fs.existsSync(path.join(userDir, '.config.protection.json')), 'stores in <userDir>/.config.protection.json')
+})
+
+// Runs a middleware with a plain mock req/res; resolves to { next } or { status }.
+function runMw (mw, { method = 'GET', path = '/', headers = {}, ip }) {
+    return new Promise(resolve => {
+        const req = { method, path, url: path, headers, socket: { remoteAddress: ip } }
+        const res = {
+            statusCode: 200,
+            setHeader () {},
+            set () {},
+            status (c) { this.statusCode = c; return this },
+            json () { resolve({ next: false, status: this.statusCode }); return this },
+            end () { resolve({ next: false, status: this.statusCode }) }
+        }
+        mw(req, res, () => resolve({ next: true }))
+    })
+}
+
+test('apply gives protected URLs their own limiter: viewer typos never block the editor login', async t => {
+    index._resetForTests()
+    t.after(() => index._resetForTests())
+    const saved = { u: process.env.NODE_RED_USERNAME, p: process.env.NODE_RED_PASSWORD }
+    process.env.NODE_RED_USERNAME = 'editor'
+    process.env.NODE_RED_PASSWORD = 'editor-pass-1'
+    t.after(() => {
+        for (const [k, v] of [['NODE_RED_USERNAME', saved.u], ['NODE_RED_PASSWORD', saved.p]]) {
+            if (v === undefined) delete process.env[k]
+            else process.env[k] = v
+        }
+    })
+    const guard = await settled(index.apply(baseSettings(), { userDir: tempDir(t) }))
+    assert.deepEqual(await guard.update({ enabled: true, paths: ['/secret'], viewer: { username: 'class', password: 'classpass1' } }), { ok: true })
+    const basic = (u, p) => ({ authorization: 'Basic ' + Buffer.from(u + ':' + p).toString('base64') })
+
+    const ip = '172.16.0.1'
+    for (let i = 0; i < 8; i++) await runMw(guard.httpMiddleware, { path: '/secret', headers: basic('class', 'typo'), ip })
+    assert.equal((await runMw(guard.httpMiddleware, { path: '/secret', headers: basic('class', 'classpass1'), ip })).status, 429)
+    // the real editor login middleware still lets this IP try
+    const editor = await runMw(loginGuard.middleware, { method: 'POST', path: '/auth/token', ip })
+    assert.equal(editor.next, true)
+    assert.equal(loginGuard.limiter.check(ip).blocked, false)
+
+    // editor-username failures through a protected URL do reach the editor limiter
+    const ip2 = '172.16.0.2'
+    for (let i = 0; i < 5; i++) await runMw(guard.httpMiddleware, { path: '/secret', headers: basic('editor', 'guess'), ip: ip2 })
+    assert.equal(loginGuard.limiter.check(ip2).blocked, true)
 })
 
 test('apply keeps every httpStatic entry and adds the guard to each', async t => {

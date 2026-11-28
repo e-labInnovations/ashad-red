@@ -15,12 +15,19 @@ const MIN_PASSWORD = 8
 const REALM = 'Basic realm="Protected"'
 const BACKOFF_START_MS = 1000
 const BACKOFF_MAX_MS = 30000
+// The first load attempts usually fail only because the database client isn't
+// created yet at boot; those are logged at debug level.
+const QUIET_LOAD_FAILS = 3
+
+// Used when no editor limiter is passed in (tests); apply() passes the real one.
+const NO_LIMIT = { check: () => ({ blocked: false, retryAfter: 0 }), fail () {}, succeed () {} }
 
 const defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 function createGuard ({
     store,
     limiter,
+    editorLimiter = NO_LIMIT,
     adminRoot,
     httpNodeRoot = '/',
     editorAccount,
@@ -80,6 +87,7 @@ function createGuard ({
 
     async function load () {
         let delay = BACKOFF_START_MS
+        let fails = 0
         for (;;) {
             try {
                 const next = sanitize(await store.load())
@@ -90,7 +98,9 @@ function createGuard ({
                 config = next
                 return
             } catch (err) {
-                log.error(`protected-urls: could not load config (${err.message}); retrying in ${delay / 1000}s`)
+                const message = `protected-urls: could not load config (${err.message}); retrying in ${delay / 1000}s`
+                if (++fails > QUIET_LOAD_FAILS) log.error(message)
+                else if (typeof log.debug === 'function') log.debug(message)
                 await sleep(delay)
                 delay = Math.min(delay * 2, BACKOFF_MAX_MS)
             }
@@ -99,7 +109,7 @@ function createGuard ({
 
     // ------------------------------------------------------------ accounts
 
-    const accounts = createAccounts({ editorAccount, getConfig: () => config, limiter, now })
+    const accounts = createAccounts({ editorAccount, getConfig: () => config, limiter, editorLimiter, now })
     const { currentEditor } = accounts
     const login = createLoginRoutes({ accounts, limiter, failDelayMs, sleep })
 
@@ -123,8 +133,20 @@ function createGuard ({
         if (path === null) return { result: 'bad-path' }
         if (paths.isAlwaysPublic(path, adminRoot)) return { result: 'public' }
         if (!config || !config.secret) return { result: 'unready' }
-        if (!config.enabled || !paths.matches(config.paths, path)) return { result: 'public' }
+        if (!config.enabled) return { result: 'public' }
+        if (!paths.matches(config.paths, path) && !isDashboardDebug(path)) return { result: 'public' }
         return checkAuth(headers, ip)
+    }
+
+    // The dashboard's debug endpoints (<base>/_debug/...) follow its socket: they need a
+    // login when any pattern overlaps the dashboard base. Only known bases count.
+    function isDashboardDebug (path) {
+        const lower = path.toLowerCase()
+        return dashboardBases.some(b => {
+            const prefix = (b === '/' ? '' : b.toLowerCase()) + '/_debug'
+            return (lower === prefix || lower.startsWith(prefix + '/')) &&
+                config.paths.some(p => paths.overlaps(p, b))
+        })
     }
 
     // The credential part of a check: a valid cookie, or a Basic header under the rate
@@ -222,6 +244,15 @@ function createGuard ({
         })
     }
 
+    // Always 200, even before the config loads or when protection is off, so the
+    // host's health check (render.yaml healthCheckPath) never depends on the rules.
+    function replyHealth (req, res) {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+            return reply(res, 405, { ...text, Allow: 'GET, HEAD' }, 'Method not allowed')
+        }
+        return reply(res, 200, text, 'ok')
+    }
+
     function replyStarting (res) {
         return reply(res, 503, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '5' }, pages.renderStarting())
     }
@@ -238,6 +269,7 @@ function createGuard ({
                 .then(({ result, retryAfter, path }) => {
                     switch (result) {
                     case 'auth':
+                        if (path.toLowerCase() === '/_auth/health') return replyHealth(req, res)
                         return handleAuth(req, res, path)
                     case 'public':
                     case 'ok':
@@ -264,6 +296,13 @@ function createGuard ({
 
     // ------------------------------------------------------------ config API
 
+    // Addresses that are always public and so can't be protected.
+    function reservedMessage (pattern) {
+        if (paths.matches([paths.normalizePattern(adminRoot)], pattern)) return "This is the editor's own address and can't be protected here"
+        if (paths.matches(['/_auth'], pattern)) return 'This address is used by the login page'
+        return null
+    }
+
     function validateUpdate (input) {
         const errors = []
         const i = input && typeof input === 'object' ? input : {}
@@ -280,6 +319,12 @@ function createGuard ({
             for (const e of checked.errors) {
                 if (typeof i.paths[e.index] === 'string') errors.push({ field: 'paths', index: e.index, message: e.message })
             }
+            const bad = new Set(checked.errors.map(e => e.index))
+            i.paths.forEach((p, index) => {
+                if (typeof p !== 'string' || bad.has(index)) return
+                const message = reservedMessage(paths.normalizePattern(p))
+                if (message) errors.push({ field: 'paths', index, message })
+            })
             list = checked.patterns
         }
 

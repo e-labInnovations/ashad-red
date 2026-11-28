@@ -5,7 +5,7 @@ const assert = require('node:assert/strict')
 process.env.LOGIN_MAX_FAILS = '2'
 process.env.LOGIN_FAIL_DELAY = '1'
 delete process.env.LOGIN_GUARD
-const { createLimiter, clientIp, FAIL_DELAY_MS, middleware, limiter } = require('../loginguard')
+const { createLimiter, clientIp, FAIL_DELAY_MS, middleware, limiter, protectedLimiter } = require('../loginguard')
 
 const make = () => createLimiter({ maxFails: 2, maxTotalFails: 3, lockMs: 1000 })
 
@@ -73,9 +73,53 @@ test('retryAfter is whole seconds >= 1 when blocked', () => {
     assert.equal(l.check('a', t0 + 999).retryAfter, 1)
 })
 
-test('clientIp prefers the first X-Forwarded-For entry', () => {
-    assert.equal(clientIp({ headers: { 'x-forwarded-for': ' 1.2.3.4 , 5.6.7.8' }, socket: { remoteAddress: '9.9.9.9' } }), '1.2.3.4')
-    assert.equal(clientIp({ headers: {}, socket: { remoteAddress: '9.9.9.9' } }), '9.9.9.9')
+// Runs fn with process.env.RENDER set to value (undefined = unset), then restores it.
+function withRender (value, fn) {
+    const saved = process.env.RENDER
+    if (value === undefined) delete process.env.RENDER
+    else process.env.RENDER = value
+    try {
+        return fn()
+    } finally {
+        if (saved === undefined) delete process.env.RENDER
+        else process.env.RENDER = saved
+    }
+}
+
+const reqWith = (headers, remoteAddress = '9.9.9.9') => ({ headers, socket: { remoteAddress } })
+
+test('clientIp off Render: the right-most X-Forwarded-For entry, else the socket address', () => {
+    withRender(undefined, () => {
+        // the first entries come from the client and can be faked
+        assert.equal(clientIp(reqWith({ 'x-forwarded-for': ' 1.2.3.4 , 5.6.7.8 ' })), '5.6.7.8')
+        assert.equal(clientIp(reqWith({ 'x-forwarded-for': '5.6.7.8' })), '5.6.7.8')
+        assert.equal(clientIp(reqWith({ 'x-forwarded-for': '1.2.3.4, ,' })), '1.2.3.4', 'empty entries are ignored')
+        assert.equal(clientIp(reqWith({ 'x-forwarded-for': ' , ' })), '9.9.9.9')
+        assert.equal(clientIp(reqWith({})), '9.9.9.9')
+        // Render's headers are not trusted off Render
+        assert.equal(clientIp(reqWith({ 'true-client-ip': '6.6.6.6', 'cf-connecting-ip': '7.7.7.7' })), '9.9.9.9')
+        assert.equal(clientIp({ headers: {}, socket: {} }), '')
+    })
+})
+
+test('clientIp on Render: True-Client-IP, then CF-Connecting-IP, then the right-most X-Forwarded-For, then the socket', () => {
+    withRender('true', () => {
+        const all = { 'true-client-ip': ' 6.6.6.6 ', 'cf-connecting-ip': '7.7.7.7', 'x-forwarded-for': '1.2.3.4, 5.6.7.8' }
+        assert.equal(clientIp(reqWith(all)), '6.6.6.6')
+        assert.equal(clientIp(reqWith({ ...all, 'true-client-ip': ' ' })), '7.7.7.7', 'an empty value is ignored')
+        assert.equal(clientIp(reqWith({ 'cf-connecting-ip': '7.7.7.7', 'x-forwarded-for': '1.2.3.4' })), '7.7.7.7')
+        assert.equal(clientIp(reqWith({ 'x-forwarded-for': '1.2.3.4, 5.6.7.8' })), '5.6.7.8')
+        assert.equal(clientIp(reqWith({ 'cf-connecting-ip': '' })), '9.9.9.9')
+        assert.equal(clientIp(reqWith({})), '9.9.9.9')
+    })
+})
+
+test('the protected-URL limiter is separate from the editor limiter', () => {
+    assert.notStrictEqual(protectedLimiter, limiter)
+    const ip = '8.8.0.1'
+    for (let i = 0; i < 5; i++) protectedLimiter.fail(ip, { global: true })
+    assert.equal(protectedLimiter.check(ip).blocked, true)
+    assert.equal(limiter.check(ip).blocked, false)
 })
 
 test('FAIL_DELAY_MS comes from LOGIN_FAIL_DELAY', () => {

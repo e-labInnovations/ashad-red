@@ -69,6 +69,7 @@
 (function () {
     var API_URL = 'protected-urls/config';
     var SHARED_NOTE = 'This dashboard shares one live connection, so all its pages will need a login.';
+    var ROOT_NOTE = 'This protects every page, including your home page.';
 
     // Sorts the server's { field, index?, message } errors into the place each one is shown.
     function groupErrors (errors, rowCount) {
@@ -205,6 +206,7 @@
             var input = $('<input type="text" class="red-ui-pu-path" placeholder="/dashboard">').appendTo(row);
             $('<div class="red-ui-pu-error red-ui-pu-row-error"></div>').hide().appendTo(row);
             $('<div class="red-ui-pu-note red-ui-pu-row-note"></div>').text(SHARED_NOTE).hide().appendTo(row);
+            $('<div class="red-ui-pu-note red-ui-pu-root-note"></div>').text(ROOT_NOTE).hide().appendTo(row);
             input.val(typeof data.pattern === 'string' ? data.pattern : '');
             input.on('input', function () {
                 showErrors(row.find('.red-ui-pu-row-error'), [], input);
@@ -214,10 +216,12 @@
             if (data.pattern === undefined) input.trigger('focus');
         }
 
-        // The note only shows for a pattern the server listed after the last load or save.
+        // The shared-connection note only shows for a pattern the server listed after the
+        // last load or save; the root note shows as soon as / or /* is typed.
         function updateNote (row) {
             var value = $.trim(row.find('.red-ui-pu-path').val());
             row.find('.red-ui-pu-row-note').toggle(saved.sharedConnectionWarnings.indexOf(value) !== -1);
+            row.find('.red-ui-pu-root-note').toggle(value === '/' || value === '/*');
         }
 
         // Rows still on screen, in order; a row fading out after delete is left out.

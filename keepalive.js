@@ -1,12 +1,21 @@
 // Keeps a free-tier host (e.g. Render) awake by requesting the app's own public URL.
 // The request goes out through the host's proxy, so it counts as inbound traffic.
 //
-// URL:      KEEP_ALIVE_URL, else RENDER_EXTERNAL_URL (set automatically by Render)
+// URL:      KEEP_ALIVE_URL exactly as given, else RENDER_EXTERNAL_URL (set automatically
+//           by Render) + /_auth/health. That address always answers 200, even when /
+//           is protected by a login (see Protected URLs in the README).
 // Interval: KEEP_ALIVE_INTERVAL in minutes (default 10; Render sleeps after 15)
 // Disable:  KEEP_ALIVE=false
 
+// The URL to ping, or null when there is none
+const pingUrl = (env = process.env) => {
+  if (env.KEEP_ALIVE_URL) return env.KEEP_ALIVE_URL
+  if (env.RENDER_EXTERNAL_URL) return env.RENDER_EXTERNAL_URL.replace(/\/+$/, '') + '/_auth/health'
+  return null
+}
+
 const start = () => {
-  const url = process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL
+  const url = pingUrl()
   if (!url || process.env.KEEP_ALIVE === 'false') return null
 
   const minutes = parseFloat(process.env.KEEP_ALIVE_INTERVAL) || 10
@@ -32,3 +41,4 @@ const start = () => {
 }
 
 exports.start = start
+exports.pingUrl = pingUrl

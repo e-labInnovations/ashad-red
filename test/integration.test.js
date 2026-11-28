@@ -13,6 +13,9 @@ const REPO = path.join(__dirname, '..')
 const PLUGIN_DIR = path.join(REPO, 'plugins', 'protected-urls')
 const nodeRedDir = path.dirname(require.resolve('node-red/package.json'))
 const express = require(require.resolve('express', { paths: [nodeRedDir] }))
+// The ws client from the same package Node-RED's websocket nodes use
+const nodesDir = path.dirname(require.resolve('@node-red/nodes/package.json', { paths: [nodeRedDir] }))
+const WebSocketClient = require(require.resolve('ws', { paths: [nodesDir] }))
 
 const ADMIN = { username: 'admin', password: 'admin-pass-1' }
 const VIEWER = { username: 'class', password: 'classpass1' }
@@ -149,6 +152,26 @@ function wsUpgrade (p, headers = {}) {
     })
 }
 
+// Opens a real ws client. Resolves to { open: true } (then closes it) or { open: false, status }.
+function wsConnect (p, headers = {}) {
+    return new Promise((resolve, reject) => {
+        const ws = new WebSocketClient(base.replace(/^http/, 'ws') + p, { headers })
+        ws.on('open', () => {
+            ws.once('close', () => resolve({ open: true }))
+            ws.close()
+        })
+        ws.on('unexpected-response', (req, res) => {
+            res.resume()
+            req.destroy()
+            resolve({ open: false, status: res.statusCode })
+        })
+        ws.on('error', err => {
+            if (ws.readyState !== WebSocketClient.CLOSED) ws.terminate()
+            reject(err)
+        })
+    })
+}
+
 test('the plugin and settings.js share one guard instance', () => {
     const viaRepo = require.resolve('../plugins/protected-urls/src')
     const viaPlugin = require.resolve(path.join(userDir, 'node_modules', 'node-red-protected-urls', 'src'))
@@ -223,6 +246,9 @@ test('protected URLs end to end', async t => {
         assert.equal((await get('/hello.txt')).status, 200)
         assert.equal((await get('/files/a.txt')).status, 401)
         assert.equal((await get('/red/')).status, 200)
+        const health = await get('/_auth/health')
+        assert.equal(health.status, 200)
+        assert.equal(await health.text(), 'ok')
     })
 
     await t.test('Basic auth with the viewer and editor accounts', async () => {
@@ -254,6 +280,15 @@ test('protected URLs end to end', async t => {
         assert.equal(refused.upgraded, false)
         assert.equal(refused.status, 401)
         assert.deepEqual(await wsUpgrade('/ws/live', { Cookie: cookie }), { upgraded: true })
+    })
+
+    await t.test('a real ws client: refused without auth, opens with the cookie or a Basic header', async () => {
+        // the refusal can only come from the async two-argument verifyClient: a one-argument
+        // verifyClient returning a promise would be truthy and let the client in
+        assert.deepEqual(await wsConnect('/ws/live'), { open: false, status: 401 })
+        assert.deepEqual(await wsConnect('/ws/live', { Cookie: cookie }), { open: true })
+        const viewer = 'Basic ' + Buffer.from(VIEWER.username + ':' + VIEWER.password).toString('base64')
+        assert.deepEqual(await wsConnect('/ws/live', { Authorization: viewer }), { open: true })
     })
 
     await t.test('turning protection off opens everything again', async () => {

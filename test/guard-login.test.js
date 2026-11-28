@@ -31,6 +31,7 @@ async function makeGuard (opts = {}) {
     const guard = createGuard({
         store,
         limiter,
+        editorLimiter: opts.editorLimiter,
         adminRoot: '/red',
         editorAccount: () => (opts.editor === undefined ? EDITOR : opts.editor),
         now: () => clock.t,
@@ -131,13 +132,13 @@ test('safeNext keeps same-site paths and sends everything else to /', () => {
 
 // ---------------------------------------------------------------- GET login
 
-test('GET /_auth/login?next=/dashboard → 200 form posting to login with hidden next', async () => {
+test('GET /_auth/login?next=/dashboard → 200 form posting to /_auth/login with hidden next', async () => {
     const { guard } = await makeGuard()
     const r = await run(guard.httpMiddleware, { path: '/_auth/login', url: '/_auth/login?next=%2Fdashboard', headers: page })
     assert.equal(r.next, false)
     assert.equal(r.status, 200)
     assertPageHeaders(r)
-    assert.match(r.body, /<form[^>]*method="post"[^>]*action="login"|<form[^>]*action="login"[^>]*method="post"/)
+    assert.match(r.body, /<form method="post" action="\/_auth\/login">/)
     assert.match(r.body, /<input type="hidden" name="next" value="\/dashboard">/)
     assert.match(r.body, /name="username"/)
     assert.match(r.body, /name="password"/)
@@ -146,6 +147,28 @@ test('GET /_auth/login?next=/dashboard → 200 form posting to login with hidden
     assert.ok(!r.body.includes('/images/'))
     assert.match(r.body, /prefers-color-scheme: dark/)
     assert.match(r.body, /name="viewport"/)
+})
+
+test('the login form action is absolute: /_auth/login/ and a mounted httpNodeRoot post to the right place', async () => {
+    const { guard } = await makeGuard()
+    const slash = await run(guard.httpMiddleware, { path: '/_auth/login/', headers: page })
+    assert.equal(slash.status, 200)
+    assert.match(slash.body, /<form method="post" action="\/_auth\/login">/)
+
+    const mounted = await run(guard.httpMiddleware, { path: '/_auth/login/', headers: page, baseUrl: '/nodes' })
+    assert.match(mounted.body, /<form method="post" action="\/nodes\/_auth\/login">/)
+
+    // the form shown again after a wrong password, and the logged-out link, are absolute too
+    const wrong = await run(guard.httpMiddleware, post({ username: 'admin', password: 'wrong', next: '/' }, { baseUrl: '/nodes' }))
+    assert.equal(wrong.status, 401)
+    assert.match(wrong.body, /<form method="post" action="\/nodes\/_auth\/login">/)
+    const out = await run(guard.httpMiddleware, { path: '/_auth/logout/', headers: page, baseUrl: '/nodes' })
+    assert.match(out.body, /<a href="\/nodes\/_auth\/login">Log in again<\/a>/)
+
+    // the POST itself works at /_auth/login/
+    const ok = await run(guard.httpMiddleware, { ...post({ username: 'admin', password: 'editor-pass', next: '/dashboard' }), path: '/_auth/login/' })
+    assert.equal(ok.status, 302)
+    assert.equal(ok.headers.location, '/dashboard')
 })
 
 test('GET login HTML-escapes next and refuses unsafe next values', async () => {
@@ -238,10 +261,12 @@ test('POST success calls limiter.succeed(ip)', async () => {
     assert.deepEqual(calls, ['succeed 10.3.3.3'])
 })
 
-test('POST bad creds → 401 page "Wrong username or password", delayed, counted globally', async () => {
+test('POST bad creds → 401 page "Wrong username or password", delayed, counted globally; editor username also on the editor limiter', async () => {
     const calls = []
+    const editorCalls = []
     const spy = { check: () => ({ blocked: false, retryAfter: 0 }), fail: (ip, o) => calls.push([ip, o]), succeed () {} }
-    const { guard, sleeps } = await makeGuard({ limiter: spy, failDelayMs: 25 })
+    const editorSpy = { check: () => ({ blocked: false, retryAfter: 0 }), fail: (ip, o) => editorCalls.push([ip, o]), succeed () {} }
+    const { guard, sleeps } = await makeGuard({ limiter: spy, editorLimiter: editorSpy, failDelayMs: 25 })
     for (const username of ['admin', 'class', 'nobody']) {
         const r = await run(guard.httpMiddleware, post({ username, password: 'wrong', next: '/dashboard' }))
         assert.equal(r.status, 401)
@@ -252,6 +277,7 @@ test('POST bad creds → 401 page "Wrong username or password", delayed, counted
         assert.equal(r.headers['www-authenticate'], undefined)
     }
     assert.deepEqual(calls, [['10.0.0.1', { global: true }], ['10.0.0.1', { global: true }], ['10.0.0.1', { global: true }]])
+    assert.deepEqual(editorCalls, [['10.0.0.1', { global: true }]], 'only the editor username reaches the editor limiter')
     assert.deepEqual(sleeps, [25, 25, 25])
     const empty = await run(guard.httpMiddleware, post({}))
     assert.equal(empty.status, 401)
@@ -354,7 +380,7 @@ test('GET /_auth/logout clears the cookie and shows the logged-out page', async 
     assert.equal(parts[0], 'nr_auth=')
     for (const attr of ['Max-Age=0', 'Path=/', 'HttpOnly', 'SameSite=Lax']) assert.ok(parts.includes(attr), attr)
     assert.match(r.body, /You are logged out/)
-    assert.match(r.body, /<a href="login">Log in again<\/a>/)
+    assert.match(r.body, /<a href="\/_auth\/login">Log in again<\/a>/)
     assert.match(r.body, /<svg/)
     assert.ok(!r.body.includes('/images/'))
     const s = await run(guard.httpMiddleware, { path: '/_auth/logout', headers: { 'X-Forwarded-Proto': 'https' } })
